@@ -50,11 +50,25 @@ describe('zonas horarias de plantas', () => {
       getOffsetMinutes(new Date('2026-10-21T00:00:00Z'), 'Asia/Kolkata'),
     ).toBe(330);
   });
-  it('usa México para una zona ausente o inválida', () => {
+  it('usa México para una zona ausente o inválida y canonicaliza variantes de caja', () => {
     expect(isValidTimeZone('invalid/zone')).toBe(false);
     expect(isValidTimeZone(null)).toBe(false);
+    expect(isValidTimeZone('America/Bogota')).toBe(true);
     expect(resolveTimeZone(null)).toBe('America/Mexico_City');
+    expect(resolveTimeZone('invalid/zone')).toBe('America/Mexico_City');
     expect(resolveTimeZone('America/Bogota')).toBe('America/Bogota');
+    expect(resolveTimeZone('aMeRiCa/MeXiCo_CiTy')).toBe('America/Mexico_City');
+  });
+
+  it('reutiliza formateadores con variantes de caja y acota la caché interna', () => {
+    const instant = new Date('2026-10-21T05:30:00Z');
+    expect(toWallClock(instant, 'aMeRiCa/MeXiCo_CiTy')).toEqual(
+      toWallClock(instant, 'America/Mexico_City'),
+    );
+    const zones = Intl.supportedValuesOf('timeZone').slice(0, 140);
+    for (const zone of zones) {
+      expect(toWallClock(instant, zone).year).toBe(2026);
+    }
   });
 });
 

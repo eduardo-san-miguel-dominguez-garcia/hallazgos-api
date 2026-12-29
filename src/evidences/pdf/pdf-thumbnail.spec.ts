@@ -95,4 +95,13 @@ describe('pdfThumbnails', () => {
   it('sin imágenes no hace nada', async () => {
     await expect(pdfThumbnails([])).resolves.toEqual([]);
   });
+
+  it('detiene el procesamiento de miniaturas si se aborta la señal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      pdfThumbnails([file('foto.jpg'), file('foto.webp')], controller.signal),
+    ).resolves.toEqual([null, null]);
+  });
 });

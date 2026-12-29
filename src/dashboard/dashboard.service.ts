@@ -169,6 +169,10 @@ export class DashboardService {
     return allowedMainTypeIds.length > 0 ? allowedMainTypeIds : [-1];
   }
 
+  private static readonly MIN_FILTER_YEAR = 2000;
+  private static readonly MAX_FILTER_YEAR = 2100;
+  private static readonly MAX_AREA_RANGE_MONTHS = 120;
+
   /** Día DD/MM/YYYY de los filtros en la zona horaria de la planta. */
   private parseDateFilter(
     date: string,
@@ -176,7 +180,17 @@ export class DashboardService {
     timeZone: string,
     isEndDate = false,
   ): Date {
-    return parseDayBoundary(date, label, timeZone, isEndDate);
+    const parsed = parseDayBoundary(date, label, timeZone, isEndDate);
+    const year = Number(date.slice(6));
+    if (
+      year < DashboardService.MIN_FILTER_YEAR ||
+      year > DashboardService.MAX_FILTER_YEAR
+    ) {
+      throw new BadRequestException(
+        `${label} debe estar entre los años ${DashboardService.MIN_FILTER_YEAR} y ${DashboardService.MAX_FILTER_YEAR}`,
+      );
+    }
+    return parsed;
   }
 
   /** Zona horaria de la planta: en memoria desde el usuario en sesión antes de ir a PostgreSQL. */
@@ -2549,6 +2563,26 @@ export class DashboardService {
       );
     }
 
+    const startMonthDate = new Date(
+      parsedStartDate.getFullYear(),
+      parsedStartDate.getMonth(),
+      1,
+    );
+    const endMonthDate = new Date(
+      parsedEndDate.getFullYear(),
+      parsedEndDate.getMonth(),
+      1,
+    );
+    const totalMonths =
+      (endMonthDate.getFullYear() - startMonthDate.getFullYear()) * 12 +
+      (endMonthDate.getMonth() - startMonthDate.getMonth()) +
+      1;
+    if (totalMonths > DashboardService.MAX_AREA_RANGE_MONTHS) {
+      throw new BadRequestException(
+        `El rango máximo para esta gráfica es de ${DashboardService.MAX_AREA_RANGE_MONTHS / 12} años`,
+      );
+    }
+
     mainTypeIds = await this.resolveScopedMainTypeIds(mainTypeIds);
 
     type RawRow = {
@@ -2604,17 +2638,6 @@ export class DashboardService {
             .getRawMany<RawRow>(),
       )
     ).result;
-
-    const startMonthDate = new Date(
-      parsedStartDate.getFullYear(),
-      parsedStartDate.getMonth(),
-      1,
-    );
-    const endMonthDate = new Date(
-      parsedEndDate.getFullYear(),
-      parsedEndDate.getMonth(),
-      1,
-    );
 
     const historicalCategories: string[] = [];
 

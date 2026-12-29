@@ -1,10 +1,20 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-const redisInstances: { url: string; options: object; on: jest.Mock }[] = [];
+const redisInstances: {
+  url: string;
+  options: object;
+  on: jest.Mock;
+  quit: jest.Mock;
+}[] = [];
 jest.mock('ioredis', () => ({
   Redis: jest.fn().mockImplementation((url: string, options: object) => {
-    const instance = { url, options, on: jest.fn() };
+    const instance = {
+      url,
+      options,
+      on: jest.fn(),
+      quit: jest.fn(async () => 'OK'),
+    };
     redisInstances.push(instance);
     return instance;
   }),
@@ -388,6 +398,44 @@ describe('CacheService', () => {
       createCacheRedis('redis://127.0.0.1:6382', onError);
 
       expect(redisInstances[0].on).toHaveBeenCalledWith('error', onError);
+    });
+
+    it('aísla los contadores de rate-limit en MAIL_REDIS_URL o RATE_LIMIT_REDIS_URL', async () => {
+      const isolated = new CacheService(
+        config({
+          CACHE_REDIS_URL: 'redis://127.0.0.1:6382/0',
+          MAIL_REDIS_URL: 'redis://127.0.0.1:6381/0',
+        }),
+      );
+
+      expect(redisInstances).toHaveLength(2);
+      expect(redisInstances[1]).toMatchObject({
+        url: 'redis://127.0.0.1:6381/0',
+        options: {
+          connectionName: 'api-ratelimit',
+          enableOfflineQueue: false,
+          maxRetriesPerRequest: 1,
+          commandTimeout: 250,
+        },
+      });
+      const [, onRateLimitError] = redisInstances[1].on.mock.calls[0];
+      onRateLimitError(new Error('ECONNREFUSED'));
+      expect(warn).toHaveBeenCalled();
+
+      redisInstances[1].quit.mockRejectedValueOnce(new Error('ya cerrada'));
+      await expect(isolated.onModuleDestroy()).resolves.toBeUndefined();
+      expect(redisInstances[0].quit).toHaveBeenCalledTimes(1);
+      expect(redisInstances[1].quit).toHaveBeenCalledTimes(1);
+
+      redisInstances.length = 0;
+      new CacheService(
+        config({
+          CACHE_REDIS_URL: 'redis://127.0.0.1:6382/0',
+          MAIL_REDIS_URL: 'redis://127.0.0.1:6381/0',
+          RATE_LIMIT_REDIS_URL: 'redis://127.0.0.1:6383/0',
+        }),
+      );
+      expect(redisInstances[1].url).toBe('redis://127.0.0.1:6383/0');
     });
   });
 });

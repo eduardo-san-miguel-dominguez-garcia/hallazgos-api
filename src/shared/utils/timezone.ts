@@ -14,14 +14,21 @@ export interface WallClock {
   second: number;
 }
 
+const MAX_FORMATTERS = 128;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 const getFormatter = (timeZone: string) => {
   let formatter = formatters.get(timeZone);
+  if (formatter) return formatter;
 
+  const canonical = resolveTimeZone(timeZone);
+  formatter = formatters.get(canonical);
   if (!formatter) {
+    if (formatters.size >= MAX_FORMATTERS) {
+      formatters.delete(formatters.keys().next().value as string);
+    }
     formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone,
+      timeZone: canonical,
       hourCycle: 'h23',
       year: 'numeric',
       month: '2-digit',
@@ -30,7 +37,7 @@ const getFormatter = (timeZone: string) => {
       minute: '2-digit',
       second: '2-digit',
     });
-    formatters.set(timeZone, formatter);
+    formatters.set(canonical, formatter);
   }
 
   return formatter;
@@ -47,8 +54,16 @@ export const isValidTimeZone = (timeZone?: string | null): boolean => {
   }
 };
 
-export const resolveTimeZone = (timeZone?: string | null): string =>
-  isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+export const resolveTimeZone = (timeZone?: string | null): string => {
+  if (!timeZone) return DEFAULT_TIME_ZONE;
+
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions()
+      .timeZone;
+  } catch {
+    return DEFAULT_TIME_ZONE;
+  }
+};
 
 /** Hora de pared que muestra `timeZone` en el instante `instant`. */
 export const toWallClock = (instant: Date, timeZone: string): WallClock => {

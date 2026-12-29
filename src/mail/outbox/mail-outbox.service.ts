@@ -163,7 +163,9 @@ export class MailOutboxService implements OnModuleInit {
   async reset(work: () => Promise<void>, userId?: number): Promise<boolean> {
     return this.db.transaction(async (manager) => {
       if (userId) {
-        // Serialize requests for the same user before cancelling old pending requests.
+        // Serializa el límite global por hora y los pedidos del mismo usuario
+        // en orden fijo (0 -> userId) para evitar carreras bajo READ COMMITTED.
+        await manager.query('SELECT pg_advisory_xact_lock(721, 0)');
         await manager.query('SELECT pg_advisory_xact_lock(721, $1)', [userId]);
         const [{ recent, hourly }] = await manager.query(
           `SELECT count(*) FILTER (WHERE user_id=$1 AND created_at > now() - make_interval(secs => $2)) AS recent,

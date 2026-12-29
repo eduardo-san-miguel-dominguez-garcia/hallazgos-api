@@ -49,18 +49,21 @@ const pdfThumbnail = async (file: string) => {
  * Miniaturas de varias imágenes, en el mismo orden, con concurrencia
  * limitada. Cada archivo distinto se procesa una sola vez.
  */
-export const pdfThumbnails = (files: (string | null)[]) => {
+export const pdfThumbnails = (
+  files: (string | null)[],
+  signal?: AbortSignal,
+) => {
   const unique = [...new Set(files.filter(Boolean))];
   return traced('pdf.thumbnails', { 'pdf.images': unique.length }, async () => {
     const thumbnails = new Map<string, string | null>();
     let next = 0;
     const lane = async () => {
-      while (next < unique.length) {
+      while (next < unique.length && !signal?.aborted) {
         const file = unique[next++];
         thumbnails.set(file, await pdfThumbnail(file));
       }
     };
     await Promise.all(Array.from({ length: MAX_CONCURRENT }, lane));
-    return files.map((file) => (file ? thumbnails.get(file) : null));
+    return files.map((file) => (file ? (thumbnails.get(file) ?? null) : null));
   });
 };

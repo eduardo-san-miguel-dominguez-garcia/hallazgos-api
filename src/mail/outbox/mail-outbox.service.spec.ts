@@ -199,11 +199,14 @@ describe('MailOutboxService', () => {
       mail.sendForgotPassword('person@test.com', 'secret-token', 7),
     ).resolves.toBe(true);
     expect(query.mock.calls[0]).toEqual([
+      'SELECT pg_advisory_xact_lock(721, 0)',
+    ]);
+    expect(query.mock.calls[1]).toEqual([
       expect.stringContaining('pg_advisory_xact_lock'),
       [7],
     ]);
     // Cuenta los de esta cuenta en la ventana de espera (300 s) y los de la hora.
-    expect(query.mock.calls[1]).toEqual([
+    expect(query.mock.calls[2]).toEqual([
       expect.stringContaining('count(*) FILTER'),
       [7, RESET_COOLDOWN_SECONDS],
     ]);

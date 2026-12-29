@@ -4,6 +4,7 @@ import { spanRecorder } from '../../../test/utils/index.js';
 import { ERROR_CODES } from '../../shared/errors/error-codes.js';
 import {
   PDF_BUSY_MESSAGE,
+  PDF_MAX_PER_USER,
   PdfRendererService,
 } from './pdf-renderer.service.js';
 
@@ -68,5 +69,20 @@ describe('PdfRendererService', () => {
       [0, 0, 1, 2, 3, 4],
     );
     expect(recorder.spans[5].status?.message).toBe(PDF_BUSY_MESSAGE);
+  });
+
+  it('limita descargas simultáneas por usuario sin bloquear a otros usuarios', () => {
+    const held = Array.from({ length: PDF_MAX_PER_USER }, () =>
+      renderer.admit(42),
+    );
+    expect(() => renderer.admit(42)).toThrow(HttpException);
+
+    const otherUser = renderer.admit(99);
+    held[0]();
+    held[0](); // liberar dos veces no descuenta de más
+    const retry = renderer.admit(42);
+    retry();
+    held[1]();
+    otherUser();
   });
 });

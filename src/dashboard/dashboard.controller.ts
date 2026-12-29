@@ -10,6 +10,7 @@ import {
 
 import { AdminGuard } from '../shared/guards/admin.guard.js';
 import { UserPlantPipe } from '../shared/pipes/index.js';
+import { UserRateLimit } from '../shared/rate-limit/user-rate-limit.guard.js';
 import { DashboardService } from './dashboard.service.js';
 import { CacheService } from '../shared/cache/cache.service.js';
 
@@ -17,7 +18,14 @@ import { CacheService } from '../shared/cache/cache.service.js';
 type DashboardChart = Extract<keyof DashboardService, `find${string}ByFilters`>;
 type DashboardLoader = (...args: unknown[]) => Promise<unknown>;
 
+const MAX_PG_INT = 2_147_483_647;
+const MAX_FILTER_IDS = 100;
+
 @Controller('dashboard')
+@UserRateLimit('dashboard', [
+  { limit: 180, windowSeconds: 60 },
+  { limit: 2000, windowSeconds: 60 * 60 },
+])
 export class DashboardController {
   constructor(
     private readonly dashboardService: DashboardService,
@@ -39,49 +47,40 @@ export class DashboardController {
     ) as ReturnType<DashboardService[K]>;
   }
 
-  private parseAreaIds(areaIds?: string, areaId?: string): number[] {
-    const source = areaIds || areaId || '';
+  private parseIdList(list?: string, single?: string): number[] {
+    const source = list || single || '';
 
     return Array.from(
       new Set(
         source
           .split(',')
           .map((item) => Number(item.trim()))
-          .filter((item) => Number.isFinite(item) && item > 0),
+          .filter(
+            (item) =>
+              Number.isSafeInteger(item) && item > 0 && item <= MAX_PG_INT,
+          ),
       ),
-    );
+    )
+      .sort((a, b) => a - b)
+      .slice(0, MAX_FILTER_IDS);
+  }
+
+  private parseAreaIds(areaIds?: string, areaId?: string): number[] {
+    return this.parseIdList(areaIds, areaId);
   }
 
   private parseResponsibleIds(
     responsibleIds?: string,
     responsibleId?: string,
   ): number[] {
-    const source = responsibleIds || responsibleId || '';
-
-    return Array.from(
-      new Set(
-        source
-          .split(',')
-          .map((item) => Number(item.trim()))
-          .filter((item) => Number.isFinite(item) && item > 0),
-      ),
-    );
+    return this.parseIdList(responsibleIds, responsibleId);
   }
 
   private parseMainTypeIds(
     mainTypeIds?: string,
     mainTypeId?: string,
   ): number[] {
-    const source = mainTypeIds || mainTypeId || '';
-
-    return Array.from(
-      new Set(
-        source
-          .split(',')
-          .map((item) => Number(item.trim()))
-          .filter((item) => Number.isFinite(item) && item > 0),
-      ),
-    );
+    return this.parseIdList(mainTypeIds, mainTypeId);
   }
 
   private parseStates(states?: string): string[] {
@@ -92,7 +91,7 @@ export class DashboardController {
           .map((value) => value.trim())
           .filter(Boolean),
       ),
-    ];
+    ].sort();
     const allowed = ['Abierto', 'En progreso', 'Cerrado', 'Cancelado'];
     if (values.some((value) => !allowed.includes(value))) {
       throw new BadRequestException('Estatus no reconocido.');

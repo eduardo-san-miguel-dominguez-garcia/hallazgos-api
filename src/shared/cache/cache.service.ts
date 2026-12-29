@@ -82,9 +82,13 @@ export const cacheKeyHash = (key: unknown) =>
  * Conexión de producción. Sin cola mientras está desconectado y con tiempo
  * límite corto: si Redis no responde, la petición sigue contra la base.
  */
-export const createCacheRedis = (url: string, onError: (e: Error) => void) => {
+export const createCacheRedis = (
+  url: string,
+  onError: (e: Error) => void,
+  connectionName = 'api-cache',
+) => {
   const redis = new Redis(url, {
-    connectionName: 'api-cache',
+    connectionName,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
     commandTimeout: 250,
@@ -97,6 +101,7 @@ export const createCacheRedis = (url: string, onError: (e: Error) => void) => {
 export class CacheService implements OnModuleDestroy {
   private readonly logger = new Logger(CacheService.name);
   private readonly client: CacheClient | null;
+  private readonly rateLimitClient: CacheClient | null;
   private lastWarning = 0;
 
   constructor(
@@ -104,11 +109,26 @@ export class CacheService implements OnModuleDestroy {
     @Optional() @Inject(CACHE_CLIENT) client?: CacheClient,
   ) {
     const url = config.get<string>('CACHE_REDIS_URL');
+    // Los contadores de rate-limit/throttler prefieren el Redis noeviction
+    // (RATE_LIMIT_REDIS_URL o MAIL_REDIS_URL) para que llenar el caché
+    // volatile-lru nunca pueda evictar contadores de seguridad.
+    const rateLimitUrl =
+      config.get<string>('RATE_LIMIT_REDIS_URL') ||
+      config.get<string>('MAIL_REDIS_URL');
     this.client =
       client ??
       (url
         ? createCacheRedis(url, (error) => this.warn('conectar', error))
         : null);
+    this.rateLimitClient =
+      client ??
+      (rateLimitUrl
+        ? createCacheRedis(
+            rateLimitUrl,
+            (error) => this.warn('conectar', error),
+            'api-ratelimit',
+          )
+        : this.client);
   }
 
   /**
@@ -230,13 +250,13 @@ export class CacheService implements OnModuleDestroy {
    * limita nada (ver RateLimitService).
    */
   async increment(key: string, ttlSeconds: number): Promise<number | null> {
-    if (!this.client) return null;
+    if (!this.rateLimitClient) return null;
     try {
-      const count = await this.client.incr(key);
+      const count = await this.rateLimitClient.incr(key);
       if (count === 1)
         // Sin esperar. Si fallara, la llave lleva su ventana en el nombre:
         // nunca se vuelve a leer (solo ocupa memoria).
-        this.client
+        this.rateLimitClient
           .expire(key, ttlSeconds)
           .catch((error) => this.warn('contar', error));
       return count;
@@ -248,6 +268,9 @@ export class CacheService implements OnModuleDestroy {
 
   async onModuleDestroy() {
     await this.client?.quit().catch(() => undefined);
+    if (this.rateLimitClient && this.rateLimitClient !== this.client) {
+      await this.rateLimitClient.quit().catch(() => undefined);
+    }
   }
 
   private warn(action: string, error: Error) {

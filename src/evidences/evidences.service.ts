@@ -97,8 +97,9 @@ import {
 const MISSING_EVIDENCE_MESSAGE =
   'Debe capturar o adjuntar una imagen como evidencia del hallazgo';
 
-// Excel de hallazgos: período máximo por descarga y formato de las fechas.
+// Excel de hallazgos: período y filas máximas por descarga y formato de fechas.
 const EXPORT_MAX_MONTHS = 12;
+const EXCEL_MAX_ROWS = 50_000;
 
 /** Registros como máximo por PDF (~150 MB con miniaturas en 500). */
 const PDF_MAX_ROWS = 500;
@@ -1185,8 +1186,8 @@ export class EvidencesService {
     if (type === 'xlsx') return this.downloadExcel(exportQuery, res);
 
     // Lugar reservado antes de consultar y hacer miniaturas: con el límite
-    // de PDF en curso alcanzado responde 429 sin hacer nada.
-    const release = this.pdfRenderer.admit();
+    // global o por usuario alcanzado responde 429 sin hacer nada.
+    const release = this.pdfRenderer.admit(this.requestContext.user.id);
     try {
       await this.downloadPdf(queryEvidenceDto, exportQuery, res);
     } finally {
@@ -1217,128 +1218,142 @@ export class EvidencesService {
       );
     }
 
-    const datos = (await this.findAll(exportQuery)) as Evidence[];
-
-    // Solo queda pdf: el tipo ya se validó y xlsx salió arriba.
-    // Mismo nombre que el Excel (planta, filtros extra y hora local).
-    const timeZone = resolveTimeZone(queryEvidenceDto.timeZone);
-    const fileName = this.downloadFileName(
-      await this.buildExcelFilters(queryEvidenceDto),
-      timeZone,
-      new Date(),
-      'pdf',
-    );
-
-    const styles: StyleDictionary = {
-      header: {
-        fontSize: 22,
-        bold: true,
-        alignment: 'center',
-        margin: [0, 60, 0, 20],
-      },
-      body: {
-        alignment: 'justify',
-        margin: [0, 0, 0, 70],
-      },
-      signature: {
-        //fontSize: 14,
-        bold: true,
-        // alignment: 'left',
-        background: '#66BB6A',
-      },
-      footer: {
-        fontSize: 10,
-        italics: true,
-        alignment: 'center',
-        margin: [0, 0, 0, 20],
-      },
+    const disconnect = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) disconnect.abort();
     };
+    res.once?.('close', onClose);
+    try {
+      const datos = (await this.findAll(exportQuery)) as Evidence[];
 
-    const headers = [
-      'ID',
-      'Grupo',
-      'Tipo de hallazgo',
-      'Lugar',
-      'Proceso',
-      'Creado por',
-      'Estatus',
-      'Fecha de creación',
-      'Imagen de hallazgo',
-      'Imagen de solución',
-    ];
+      // Solo queda pdf: el tipo ya se validó y xlsx salió arriba.
+      // Mismo nombre que el Excel (planta, filtros extra y hora local).
+      const timeZone = resolveTimeZone(queryEvidenceDto.timeZone);
+      const fileName = this.downloadFileName(
+        await this.buildExcelFilters(queryEvidenceDto),
+        timeZone,
+        new Date(),
+        'pdf',
+      );
 
-    const dataPdf = [];
-
-    // Miniaturas JPG (ver pdf-thumbnail.ts). Rutas relativas a
-    // public/static/images: con "/" al inicio, safeFilePath las rechaza y
-    // todas las fotos salían como "imagen no encontrada".
-    const photo = (name: string | null) =>
-      name ? staticImagePath(`evidences/${name}`) : null;
-    const [notFoundImage, ...thumbnails] = await pdfThumbnails([
-      staticImagePath('image-not-found.png'),
-      ...datos.flatMap((evidence) => [
-        photo(evidence.imgEvidence),
-        photo(evidence.imgSolution),
-      ]),
-    ]);
-
-    // Sin la foto ni la imagen de respaldo, texto: una imagen vacía hace
-    // fallar el PDF completo.
-    const imageCell = (thumbnail: string | null) => {
-      const image = thumbnail || notFoundImage;
-      return image
-        ? { image, fit: [50, 50] as [number, number] }
-        : 'Sin imagen';
-    };
-
-    for (const [index, evidence] of datos.entries()) {
-      dataPdf.push([
-        evidence.id,
-        evidence.mainType.name,
-        evidence.secondaryType.name,
-        evidence.zone.name,
-        evidence.process?.name || '',
-        evidence.user.name,
-        {
-          text: evidence.status,
-          style: evidence.status === 'Cerrado' ? 'signature' : '',
+      const styles: StyleDictionary = {
+        header: {
+          fontSize: 22,
+          bold: true,
+          alignment: 'center',
+          margin: [0, 60, 0, 20],
         },
-        formatDateTime(
-          evidence.createdAt,
-          evidence.manufacturingPlant?.timeZone,
-        ),
-        imageCell(thumbnails[index * 2]),
-        imageCell(thumbnails[index * 2 + 1]),
-      ]);
-    }
+        body: {
+          alignment: 'justify',
+          margin: [0, 0, 0, 70],
+        },
+        signature: {
+          //fontSize: 14,
+          bold: true,
+          // alignment: 'left',
+          background: '#66BB6A',
+        },
+        footer: {
+          fontSize: 10,
+          italics: true,
+          alignment: 'center',
+          margin: [0, 0, 0, 20],
+        },
+      };
 
-    const docDefinition: TDocumentDefinitions = {
-      styles,
-      //pageMargins: [40, 110, 40, 60],
-      pageOrientation: 'landscape',
-      content: [
-        {
-          layout: 'lightHorizontalLines',
-          table: {
-            headerRows: 1,
-            // Por columnas del encabezado: sin resultados, dataPdf[0] no
-            // existe (antes respondía 500).
-            widths: headers.map(() => 'auto'),
-            body: [[...headers], ...dataPdf],
+      const headers = [
+        'ID',
+        'Grupo',
+        'Tipo de hallazgo',
+        'Lugar',
+        'Proceso',
+        'Creado por',
+        'Estatus',
+        'Fecha de creación',
+        'Imagen de hallazgo',
+        'Imagen de solución',
+      ];
+
+      const dataPdf = [];
+
+      // Miniaturas JPG (ver pdf-thumbnail.ts). Rutas relativas a
+      // public/static/images: con "/" al inicio, safeFilePath las rechaza y
+      // todas las fotos salían como "imagen no encontrada".
+      const photo = (name: string | null) =>
+        name ? staticImagePath(`evidences/${name}`) : null;
+      const [notFoundImage, ...thumbnails] = await pdfThumbnails(
+        [
+          staticImagePath('image-not-found.png'),
+          ...datos.flatMap((evidence) => [
+            photo(evidence.imgEvidence),
+            photo(evidence.imgSolution),
+          ]),
+        ],
+        disconnect.signal,
+      );
+      if (disconnect.signal.aborted) return;
+
+      // Sin la foto ni la imagen de respaldo, texto: una imagen vacía hace
+      // fallar el PDF completo.
+      const imageCell = (thumbnail: string | null) => {
+        const image = thumbnail || notFoundImage;
+        return image
+          ? { image, fit: [50, 50] as [number, number] }
+          : 'Sin imagen';
+      };
+
+      for (const [index, evidence] of datos.entries()) {
+        dataPdf.push([
+          evidence.id,
+          evidence.mainType.name,
+          evidence.secondaryType.name,
+          evidence.zone.name,
+          evidence.process?.name || '',
+          evidence.user.name,
+          {
+            text: evidence.status,
+            style: evidence.status === 'Cerrado' ? 'signature' : '',
           },
-        },
-      ],
-    };
+          formatDateTime(
+            evidence.createdAt,
+            evidence.manufacturingPlant?.timeZone,
+          ),
+          imageCell(thumbnails[index * 2]),
+          imageCell(thumbnails[index * 2 + 1]),
+        ]);
+      }
 
-    // En un hilo aparte: armar cientos de filas ocupa el CPU por segundos.
-    const pdf = await this.pdfRenderer.render(docDefinition);
+      const docDefinition: TDocumentDefinitions = {
+        styles,
+        //pageMargins: [40, 110, 40, 60],
+        pageOrientation: 'landscape',
+        content: [
+          {
+            layout: 'lightHorizontalLines',
+            table: {
+              headerRows: 1,
+              // Por columnas del encabezado: sin resultados, dataPdf[0] no
+              // existe (antes respondía 500).
+              widths: headers.map(() => 'auto'),
+              body: [[...headers], ...dataPdf],
+            },
+          },
+        ],
+      };
 
-    res.writeHead(200, {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': buildAttachmentContentDisposition(fileName),
-      'Content-Length': pdf.length,
-    });
-    res.end(pdf);
+      // En un hilo aparte: armar cientos de filas ocupa el CPU por segundos.
+      const pdf = await this.pdfRenderer.render(docDefinition);
+      if (disconnect.signal.aborted) return;
+
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': buildAttachmentContentDisposition(fileName),
+        'Content-Length': pdf.length,
+      });
+      res.end(pdf);
+    } finally {
+      res.off?.('close', onClose);
+    }
   }
 
   private parseFilters(
@@ -1482,8 +1497,14 @@ export class EvidencesService {
       loadEagerRelations: false,
       relations: [],
       select: { id: true },
+      take: EXCEL_MAX_ROWS + 1,
     });
     if (!authorized.length) return [];
+    if (authorized.length > EXCEL_MAX_ROWS) {
+      throw new BadRequestException(
+        `El número máximo de registros para exportar en Excel es ${EXCEL_MAX_ROWS}. Acota los filtros o el período.`,
+      );
+    }
 
     // Al filtrar por responsables, la columna muestra solo esos (como la lista).
     const responsibleIds = parseCsvPositiveInts(
