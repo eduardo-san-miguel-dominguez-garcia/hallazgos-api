@@ -2296,6 +2296,25 @@ describe('EvidencesService', () => {
         expect(sheet.cell('A2').value()).toBeUndefined();
       });
 
+      it('con más de 50 000 hallazgos responde 400 sin generar el archivo', async () => {
+        evidences.find.mockResolvedValue(
+          Array.from({ length: 50_001 }, (_, i) => ({
+            id: i + 1,
+          })) as Evidence[],
+        );
+        const { res } = excelResponse();
+
+        await expect(
+          runAsUser(reporter, () =>
+            service.downloadFile('xlsx', PERIOD as never, res as never),
+          ),
+        ).rejects.toThrow(
+          /máximo de registros para exportar en Excel es 50000/,
+        );
+        expect(evidences.query).not.toHaveBeenCalled();
+        expect(res.setHeader).not.toHaveBeenCalled();
+      });
+
       it('si el cliente se desconecta a media descarga termina sin quedarse esperando', async () => {
         const logged = jest
           .spyOn(Logger.prototype, 'error')
@@ -2504,6 +2523,74 @@ describe('EvidencesService', () => {
         const body = await ended(await download('pdf', ONE_PLANT));
 
         expect(body.subarray(0, 4).toString()).toBe('%PDF');
+      });
+
+      it('aborta el PDF si el cliente se desconecta antes de renderizar o de escribir la respuesta', async () => {
+        const makeEventRes = () => {
+          const listeners = new Map<string, Set<() => void>>();
+          return {
+            writableEnded: false,
+            setHeader: jest.fn(),
+            send: jest.fn(),
+            writeHead: jest.fn(),
+            end: jest.fn(),
+            once: jest.fn((event: string, fn: () => void) => {
+              if (!listeners.has(event)) listeners.set(event, new Set());
+              listeners.get(event).add(fn);
+            }),
+            off: jest.fn((event: string, fn: () => void) => {
+              listeners.get(event)?.delete(fn);
+            }),
+            emit(event: string) {
+              for (const fn of [...(listeners.get(event) ?? [])]) {
+                listeners.get(event)?.delete(fn);
+                fn();
+              }
+            },
+          };
+        };
+
+        // Desconexión durante la consulta (antes de renderizar): no llama render ni writeHead.
+        const earlyRes = makeEventRes();
+        const renderSpy = jest.spyOn(pdfRenderer, 'render');
+        evidences.find.mockImplementationOnce(async () => {
+          earlyRes.emit('close');
+          return [listed()];
+        });
+        await runAsUser(reporter, () =>
+          service.downloadFile('pdf', ONE_PLANT as never, earlyRes as never),
+        );
+        expect(renderSpy).not.toHaveBeenCalled();
+        expect(earlyRes.writeHead).not.toHaveBeenCalled();
+
+        // Desconexión durante el render: no llama writeHead ni end.
+        const midRes = makeEventRes();
+        renderSpy.mockImplementationOnce(async () => {
+          midRes.emit('close');
+          return Buffer.from('%PDF-1.4');
+        });
+        await runAsUser(reporter, () =>
+          service.downloadFile('pdf', ONE_PLANT as never, midRes as never),
+        );
+        expect(midRes.writeHead).not.toHaveBeenCalled();
+        expect(midRes.end).not.toHaveBeenCalled();
+
+        // Cierre normal con writableEnded = true: sí responde normalmente.
+        const normalRes = makeEventRes();
+        normalRes.writableEnded = true;
+        renderSpy.mockImplementationOnce(async () => {
+          normalRes.emit('close');
+          return Buffer.from('%PDF-1.4');
+        });
+        await runAsUser(reporter, () =>
+          service.downloadFile('pdf', ONE_PLANT as never, normalRes as never),
+        );
+        expect(normalRes.writeHead).toHaveBeenCalledWith(
+          200,
+          expect.any(Object),
+        );
+        expect(normalRes.end).toHaveBeenCalled();
+        renderSpy.mockRestore();
       });
     });
   });

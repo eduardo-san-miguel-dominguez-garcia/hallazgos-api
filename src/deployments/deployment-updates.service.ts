@@ -2,7 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -16,6 +16,9 @@ export class DeploymentUpdatesService implements OnModuleDestroy {
   private watcher?: FSWatcher;
   private heartbeat?: ReturnType<typeof setInterval>;
   private readonly alive = new WeakSet<WebSocket>();
+  private readonly connectionsByIp = new Map<string, number>();
+  private maxConnections = 1000;
+  private maxConnectionsPerIp = 30;
   private readonly file: string;
   private version?: string;
   private apiVersion?: string;
@@ -62,17 +65,31 @@ export class DeploymentUpdatesService implements OnModuleDestroy {
       path: '/api/v1/deployments/ws',
       maxPayload: 1024,
       perMessageDeflate: false,
+      autoPong: false,
       // Canal público de solo lectura: publica únicamente un ID de build.
       // El navegador no puede cambiar la versión ni enviar notificaciones.
-      verifyClient: ({ origin }) => !!allowedOrigin && origin === allowedOrigin,
+      verifyClient: ({ origin, req }) => {
+        if (!allowedOrigin || origin !== allowedOrigin) return false;
+        if (this.server.clients.size >= this.maxConnections) return false;
+        const ip = this.clientIp(req);
+        return (this.connectionsByIp.get(ip) ?? 0) < this.maxConnectionsPerIp;
+      },
     });
     this.server.on('error', (error) => this.logger.error(error.message));
-    this.server.on('connection', (client) => {
+    this.server.on('connection', (client, req) => {
+      const ip = this.clientIp(req);
+      this.connectionsByIp.set(ip, (this.connectionsByIp.get(ip) ?? 0) + 1);
+      client.on('close', () => {
+        const current = this.connectionsByIp.get(ip);
+        if (current && current > 1) this.connectionsByIp.set(ip, current - 1);
+        else this.connectionsByIp.delete(ip);
+      });
       this.alive.add(client);
       client.on('pong', () => this.alive.add(client));
       client.on('error', (error) => this.logger.warn(error.message));
-      // No aceptamos mensajes de aplicación de los clientes.
+      // No aceptamos mensajes ni pings de los clientes (solo el servidor hace ping).
       client.on('message', () => client.close(1008, 'Read-only channel'));
+      client.on('ping', () => client.close(1008, 'Read-only channel'));
       if (this.version) this.send(client, this.version);
       if (this.apiVersion) this.send(client, this.apiVersion, 'api-version');
     });
@@ -137,11 +154,27 @@ export class DeploymentUpdatesService implements OnModuleDestroy {
     }
   }
 
+  private clientIp(req: IncomingMessage): string {
+    const remote = req.socket.remoteAddress ?? 'unknown';
+    const isLoopback =
+      remote === '127.0.0.1' ||
+      remote === '::1' ||
+      remote === '::ffff:127.0.0.1';
+    if (isLoopback) {
+      const forwarded = req.headers['x-forwarded-for'];
+      const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+      const last = raw?.split(',').at(-1)?.trim();
+      if (last) return last;
+    }
+    return remote;
+  }
+
   onModuleDestroy() {
     this.closed = true;
     this.watcher?.close();
     if (this.heartbeat) clearInterval(this.heartbeat);
     for (const client of this.server?.clients ?? []) client.terminate();
+    this.connectionsByIp.clear();
     this.server?.close();
   }
 }

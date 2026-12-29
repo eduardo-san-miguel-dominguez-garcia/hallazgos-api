@@ -189,10 +189,10 @@ describe('DashboardController (HTTP)', () => {
         manufacturingPlantId: '1',
         startDate: '01/10/2026',
         endDate: '31/10/2026',
-        areaIds: '3,abc,3,0',
+        areaIds: '3,abc,3,0,1.5,2147483648',
         responsibleId: '7',
-        mainTypeIds: '2, 4',
-        states: 'Abierto, En progreso,Abierto',
+        mainTypeIds: '4, 2',
+        states: 'En progreso, Abierto,Abierto',
       }).expect(200);
 
       expect(service[method]).toHaveBeenCalledWith(
@@ -206,6 +206,22 @@ describe('DashboardController (HTTP)', () => {
       );
     },
   );
+
+  it('acota las listas de ids de filtro a un máximo de 100 elementos ordenados', async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => 120 - i).join(',');
+    await get('status-by-filters', {
+      manufacturingPlantId: '1',
+      startDate: '01/10/2026',
+      endDate: '31/10/2026',
+      areaIds: ids,
+    }).expect(200);
+
+    const passedAreaIds = service.findStatusByFilters.mock
+      .calls[0][3] as number[];
+    expect(passedAreaIds).toHaveLength(100);
+    expect(passedAreaIds[0]).toBe(1);
+    expect(passedAreaIds[99]).toBe(100);
+  });
 
   it.each([
     ...BY_FILTERS,
@@ -325,9 +341,17 @@ describe('DashboardController: caché de las gráficas por filtros', () => {
   const status = (query: object = filters) =>
     http.http().get('/dashboard/status-by-filters').query(query).expect(200);
 
-  it('la misma gráfica con los mismos filtros se responde del caché', async () => {
-    const first = await status();
-    const second = await status();
+  it('la misma gráfica con los mismos filtros (incluso reordenados) se responde del caché', async () => {
+    const first = await status({
+      ...filters,
+      areaIds: '4,2',
+      states: 'Cerrado,Abierto',
+    });
+    const second = await status({
+      ...filters,
+      areaIds: '2,4',
+      states: 'Abierto,Cerrado',
+    });
 
     expect(second.body).toEqual(first.body);
     expect(service.findStatusByFilters).toHaveBeenCalledTimes(1);

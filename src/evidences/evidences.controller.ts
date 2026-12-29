@@ -34,6 +34,11 @@ import { TracedFileInterceptor } from '../shared/interceptors/traced-file.interc
 import { MEXICO_DAY } from '../shared/rate-limit/rate-limit.service.js';
 import { UserRateLimit } from '../shared/rate-limit/user-rate-limit.guard.js';
 
+const EVIDENCE_WRITE_LIMIT = [
+  { limit: 30, windowSeconds: 60 },
+  { limit: 300, windowSeconds: 60 * 60 },
+];
+
 // Archivo subido como `Express.Multer.File | undefined`: puede faltar y, con
 // la unión, los metadatos del decorador emiten Object directo (sin una
 // condición sobre el global Express, que no existe en ejecución).
@@ -42,6 +47,7 @@ export class EvidencesController {
   constructor(private readonly evidencesService: EvidencesService) {}
 
   @Post()
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   @UseInterceptors(
     TracedFileInterceptor('file', imageUploadOptions('evidence')),
@@ -55,6 +61,7 @@ export class EvidencesController {
   }
 
   @Post('/solution/:id')
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   @UseInterceptors(
     TracedFileInterceptor('file', imageUploadOptions('solution')),
@@ -73,6 +80,7 @@ export class EvidencesController {
   }
 
   @Post('/process/:id')
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   @UseInterceptors(TracedFileInterceptor('file', imageUploadOptions('process')))
   saveProcessStart(
@@ -84,6 +92,7 @@ export class EvidencesController {
   }
 
   @Post('/add/comment/:id')
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   addComment(
     @Param('id', ParseIntPipe) id: number,
@@ -117,6 +126,10 @@ export class EvidencesController {
   }
 
   @Get('download/:type')
+  @UserRateLimit('evidences-download', [
+    { limit: 10, windowSeconds: 60 },
+    { limit: 60, windowSeconds: 60 * 60 },
+  ])
   async downloadFile(
     @Param('type') type: string,
     @Query() queryEvidenceDto: QueryEvidenceDto,
@@ -126,6 +139,7 @@ export class EvidencesController {
   }
 
   @Patch('reassign/:id')
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   reassignResponsibles(
     @Param('id', ParseIntPipe) id: number,
@@ -138,6 +152,7 @@ export class EvidencesController {
   }
 
   @Delete(':id')
+  @UserRateLimit('evidences-write', EVIDENCE_WRITE_LIMIT)
   @Idempotent()
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.evidencesService.remove(id);

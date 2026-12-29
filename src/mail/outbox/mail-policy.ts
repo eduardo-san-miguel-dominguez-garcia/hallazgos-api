@@ -18,18 +18,19 @@ export function classifyMailError(error: unknown): {
     /StorageOverQuota|QuotaExceeded|Mailbox full/i.test(text)
   )
     return { status: 'blocked', category: 'sender_quota' };
-  // Un 5.7.x en la fase RCPT, o un código de política del servidor receptor
-  // (restricciones de grupo, SPF/DMARC, acceso denegado), rechaza a ese
-  // destinatario y no dice nada de la cuenta remitente: no debe pausarla y
-  // bloquear los correos de todos los demás.
-  const recipientRejection =
-    /^RCPT/i.test(e.command ?? '') ||
-    /\b5\.7\.(?:13[3-6]|23|25|26|509)\b/.test(text);
+  // Solo los rechazos de autenticación/autorización del remitente pausan la
+  // cuenta: 535, EAUTH, SendAsDenied, o un 5.7.x en AUTH/MAIL o códigos
+  // explícitos de autenticación del remitente (5.7.3/8/57/139). Un 5.7.x en
+  // RCPT o DATA (p. ej. 550 5.7.1, 550 5.7.520) pertenece a un mensaje o
+  // destinatario y no debe pausar los correos de todos los demás.
+  const senderAuthPhase =
+    /^AUTH|^MAIL/i.test(e.command ?? '') ||
+    /\b5\.7\.(?:3|8|57|139)\b/.test(text);
   if (
     e.responseCode === 535 ||
     e.code === 'EAUTH' ||
     /SendAsDenied/i.test(text) ||
-    (/\b5\.7\.\d/.test(text) && !recipientRejection)
+    (/\b5\.7\.\d/.test(text) && senderAuthPhase)
   )
     return { status: 'blocked', category: 'authentication' };
   if (

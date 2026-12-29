@@ -173,6 +173,60 @@ describe('DeploymentUpdatesService (WebSocket y archivo reales)', () => {
     expect(code).toBe(1008);
   });
 
+  it('cierra la conexión si el cliente envía pings no solicitados', async () => {
+    await start();
+    const client = connect();
+    await once(client, 'open');
+    const closed = once(client, 'close');
+    client.ping();
+    const [code] = await closed;
+    expect(code).toBe(1008);
+  });
+
+  it('limita conexiones simultáneas por IP y libera el cupo al cerrar', async () => {
+    await start();
+    const state = service as unknown as {
+      maxConnectionsPerIp: number;
+      connectionsByIp: Map<string, number>;
+    };
+    state.maxConnectionsPerIp = 2;
+
+    const first = connect();
+    const second = connect();
+    await Promise.all([once(first, 'open'), once(second, 'open')]);
+
+    const rejected = new WebSocket(url, { origin });
+    clients.push(rejected);
+    const [error] = await once(rejected, 'error');
+    expect(error.message).toContain('401');
+
+    const closed = once(first, 'close');
+    first.close();
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(state.connectionsByIp.get('127.0.0.1')).toBe(1);
+
+    const replacement = connect();
+    await once(replacement, 'open');
+    expect(state.connectionsByIp.get('127.0.0.1')).toBe(2);
+  });
+
+  it('limita el total global de conexiones simultáneas', async () => {
+    await start();
+    (service as unknown as { maxConnections: number }).maxConnections = 1;
+
+    const first = connect();
+    await once(first, 'open');
+
+    const rejected = new WebSocket(url, {
+      origin,
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+    });
+    clients.push(rejected);
+    const [error] = await once(rejected, 'error');
+    expect(error.message).toContain('401');
+  });
+
   async function restartApi() {
     service.onModuleDestroy();
     await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -260,6 +314,7 @@ describe('DeploymentUpdatesService (WebSocket y archivo reales)', () => {
       };
       watcher: { emit: (event: string, error: Error) => void };
       send: (client: unknown, version: string) => void;
+      clientIp: (req: unknown) => string;
     };
     const internals = (target = service) => target as unknown as Internals;
 
@@ -347,6 +402,39 @@ describe('DeploymentUpdatesService (WebSocket y archivo reales)', () => {
       internals().send(client, 'build-X');
 
       expect(client.send).not.toHaveBeenCalled();
+    });
+
+    it('resuelve la IP real solo detrás de loopback', () => {
+      expect(
+        internals().clientIp({
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: { 'x-forwarded-for': '198.51.100.1, 203.0.113.9' },
+        }),
+      ).toBe('203.0.113.9');
+      expect(
+        internals().clientIp({
+          socket: { remoteAddress: '::1' },
+          headers: { 'x-forwarded-for': ['203.0.113.5'] },
+        }),
+      ).toBe('203.0.113.5');
+      expect(
+        internals().clientIp({
+          socket: { remoteAddress: '::ffff:127.0.0.1' },
+          headers: {},
+        }),
+      ).toBe('::ffff:127.0.0.1');
+      expect(
+        internals().clientIp({
+          socket: { remoteAddress: '10.0.0.5' },
+          headers: { 'x-forwarded-for': '203.0.113.9' },
+        }),
+      ).toBe('10.0.0.5');
+      expect(
+        internals().clientIp({
+          socket: {},
+          headers: {},
+        }),
+      ).toBe('unknown');
     });
   });
 });

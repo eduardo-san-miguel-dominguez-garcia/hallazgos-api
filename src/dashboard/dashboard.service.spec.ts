@@ -284,6 +284,8 @@ describe('DashboardService: reglas y resultados de reportes', () => {
       [1, '00/01/2026', end, 'formato'],
       [1, '01/00/2026', end, 'formato'],
       [1, '01/01/0000', end, 'formato'],
+      [1, '01/01/1999', end, 'entre los años 2000 y 2100'],
+      [1, start, '31/12/2101', 'entre los años 2000 y 2100'],
       [1, '01/05/2026', end, 'mayor'],
       [1, start, '31/04/2026', 'formato'],
     ])(
@@ -295,6 +297,13 @@ describe('DashboardService: reglas y resultados de reportes', () => {
         expect(evidence.createQueryBuilder).not.toHaveBeenCalled();
       },
     );
+  });
+
+  it('findAreaRangeLineByFilters rechaza rangos mayores a 10 años sin consultar datos', async () => {
+    await expect(
+      invoke('findAreaRangeLineByFilters', 1, '01/01/2010', '01/01/2020'),
+    ).rejects.toThrow('El rango máximo para esta gráfica es de 10 años');
+    expect(evidence.createQueryBuilder).not.toHaveBeenCalled();
   });
   describe('consultas independientes en paralelo', () => {
     // Retiene las consultas hasta soltar la compuerta: si van en paralelo,

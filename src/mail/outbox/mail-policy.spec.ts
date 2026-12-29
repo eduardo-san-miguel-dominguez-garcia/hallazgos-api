@@ -29,6 +29,23 @@ describe('Persistent mail policy', () => {
     ],
     [
       {
+        responseCode: 530,
+        response: '530 5.7.57 Client not authenticated to send mail',
+      },
+      'blocked',
+      'authentication',
+    ],
+    [
+      {
+        responseCode: 550,
+        command: 'MAIL FROM',
+        response: '550 5.7.1 Sender rejected',
+      },
+      'blocked',
+      'authentication',
+    ],
+    [
+      {
         responseCode: 535,
         command: 'AUTH LOGIN',
         response: '535 5.7.139 Authentication unsuccessful',
@@ -36,7 +53,25 @@ describe('Persistent mail policy', () => {
       'blocked',
       'authentication',
     ],
-    // Rechazos de un destinatario: no pausan la cuenta remitente.
+    // Rechazos de un destinatario o contenido (RCPT/DATA): no pausan la cuenta remitente.
+    [
+      {
+        responseCode: 550,
+        command: 'DATA',
+        response: '550 5.7.1 Content rejected as spam',
+      },
+      'dead',
+      'smtp_permanent',
+    ],
+    [
+      {
+        responseCode: 550,
+        command: 'DATA',
+        response: '550 5.7.520 Message blocked by antispam',
+      },
+      'dead',
+      'smtp_permanent',
+    ],
     [
       {
         responseCode: 550,

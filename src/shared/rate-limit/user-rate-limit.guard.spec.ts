@@ -12,6 +12,7 @@ import {
 } from './user-rate-limit.guard.js';
 
 const RULES = [{ limit: 2, windowSeconds: 60 }];
+const CLASS_RULES = [{ limit: 10, windowSeconds: 60 }];
 
 @Controller('demo')
 class DemoController {
@@ -29,6 +30,21 @@ class DemoController {
   }
 }
 
+@Controller('class-demo')
+@UserRateLimit('class-demo', CLASS_RULES)
+class ClassLimitedController {
+  @Get('inherited')
+  inherited() {
+    return { ok: true };
+  }
+
+  @Get('override')
+  @UserRateLimit('override-demo', RULES)
+  override() {
+    return { ok: true };
+  }
+}
+
 describe('UserRateLimit', () => {
   let app: INestApplication;
   let consume: jest.Mock;
@@ -37,7 +53,7 @@ describe('UserRateLimit', () => {
   const start = async (withLimiter = true) => {
     consume = jest.fn().mockResolvedValue(null);
     @Module({
-      controllers: [DemoController],
+      controllers: [DemoController, ClassLimitedController],
       providers: [
         UserRateLimitGuard,
         {
@@ -109,5 +125,15 @@ describe('UserRateLimit', () => {
     await start(false);
 
     await request(app.getHttpServer()).get('/demo/limited').expect(200);
+  });
+
+  it('soporta límites a nivel de controlador y sobrescritura por ruta', async () => {
+    await start();
+
+    await request(app.getHttpServer()).get('/class-demo/inherited').expect(200);
+    expect(consume).toHaveBeenLastCalledWith('class-demo', 9, CLASS_RULES);
+
+    await request(app.getHttpServer()).get('/class-demo/override').expect(200);
+    expect(consume).toHaveBeenLastCalledWith('override-demo', 9, RULES);
   });
 });

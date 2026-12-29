@@ -49,10 +49,9 @@ export class UserRateLimitGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const options = this.reflector.get<UserRateLimitOptions | undefined>(
-      USER_RATE_LIMIT,
-      context.getHandler(),
-    );
+    const options = this.reflector.getAllAndOverride<
+      UserRateLimitOptions | undefined
+    >(USER_RATE_LIMIT, [context.getHandler(), context.getClass()]);
     if (!options || !this.rateLimit) return true;
     // Sin sesión, JwtMiddleware ya respondió 401.
     const userId = this.requestContext.userOrNull?.id;

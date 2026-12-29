@@ -29,6 +29,9 @@ const PDF_WORKER_MEMORY_MB = 768;
  */
 export const PDF_MAX_IN_FLIGHT = PDF_WORKERS + PDF_MAX_QUEUE;
 
+/** PDF simultáneos por usuario: evita que una cuenta acapare todos los cupos. */
+export const PDF_MAX_PER_USER = 2;
+
 export const PDF_BUSY_MESSAGE =
   'Se están generando muchos PDF en este momento. Intenta de nuevo en un minuto.';
 
@@ -49,21 +52,43 @@ export class PdfRendererService implements OnModuleDestroy {
   );
 
   private inFlight = 0;
+  private readonly inFlightByUser = new Map<number, number>();
 
   /**
    * Reserva un lugar antes de consultar la base y hacer miniaturas: antes el
    * límite se revisaba hasta el armado, y muchas descargas a la vez ya
-   * habían hecho todo ese trabajo. Sin lugar, 429 de inmediato. Devuelve la
-   * función que lo libera (llamarla al terminar, con éxito o error).
+   * habían hecho todo ese trabajo. Sin lugar (global o por usuario), 429 de
+   * inmediato. Devuelve la función que lo libera (llamarla al terminar, con
+   * éxito o error).
    */
-  admit(): () => void {
+  admit(userId?: number): () => void {
     if (this.inFlight >= PDF_MAX_IN_FLIGHT) throw this.busy();
+    if (
+      userId !== undefined &&
+      (this.inFlightByUser.get(userId) ?? 0) >= PDF_MAX_PER_USER
+    ) {
+      throw this.busy();
+    }
     this.inFlight++;
+    if (userId !== undefined) {
+      this.inFlightByUser.set(
+        userId,
+        (this.inFlightByUser.get(userId) ?? 0) + 1,
+      );
+    }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.inFlight--;
+      if (userId !== undefined) {
+        const current = this.inFlightByUser.get(userId);
+        if (current && current > 1) {
+          this.inFlightByUser.set(userId, current - 1);
+        } else {
+          this.inFlightByUser.delete(userId);
+        }
+      }
     };
   }
 
