@@ -53,6 +53,26 @@ describe('Persistent mail policy', () => {
       'blocked',
       'authentication',
     ],
+    // Exchange bloquea a toda la cuenta, aunque responda en DATA.
+    [
+      {
+        responseCode: 550,
+        command: 'DATA',
+        response: '550 5.7.705 Access denied, tenant has exceeded threshold',
+      },
+      'blocked',
+      'authentication',
+    ],
+    [
+      {
+        responseCode: 550,
+        command: 'DATA',
+        response:
+          '550 5.7.708 Access denied, traffic not accepted from this IP',
+      },
+      'blocked',
+      'authentication',
+    ],
     // Rechazos de un destinatario o contenido (RCPT/DATA): no pausan la cuenta remitente.
     [
       {

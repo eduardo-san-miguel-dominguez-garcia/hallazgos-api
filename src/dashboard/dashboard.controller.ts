@@ -50,7 +50,7 @@ export class DashboardController {
   private parseIdList(list?: string, single?: string): number[] {
     const source = list || single || '';
 
-    return Array.from(
+    const ids = Array.from(
       new Set(
         source
           .split(',')
@@ -60,9 +60,14 @@ export class DashboardController {
               Number.isSafeInteger(item) && item > 0 && item <= MAX_PG_INT,
           ),
       ),
-    )
-      .sort((a, b) => a - b)
-      .slice(0, MAX_FILTER_IDS);
+    ).sort((a, b) => a - b);
+    // Error y no recorte: la gráfica saldría incompleta sin avisar.
+    if (ids.length > MAX_FILTER_IDS) {
+      throw new BadRequestException(
+        `Selecciona como máximo ${MAX_FILTER_IDS} opciones por filtro.`,
+      );
+    }
+    return ids;
   }
 
   private parseAreaIds(areaIds?: string, areaId?: string): number[] {

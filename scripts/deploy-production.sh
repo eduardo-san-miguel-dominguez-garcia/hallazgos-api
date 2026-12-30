@@ -268,6 +268,12 @@ revisar_cache() {
   esac
 }
 
+# El release ya quedó activo: si falla no hay rollback (la API funciona), pero
+# el deploy termina en rojo para que se note.
+verificar_logs() {
+  node --env-file=.env.production scripts/verify-observe-logs.mjs
+}
+
 podar_releases() {
   local activo="" dir name
   [[ "$RELEASES_KEEP" =~ ^[0-9]+$ ]] && [ "$RELEASES_KEEP" -ge 2 ] || { echo "Aviso: API_RELEASES_KEEP inválido; no se podan releases."; return 0; }
@@ -388,7 +394,20 @@ main() {
   MAIL_SWITCHED=0
   podar_releases || echo "Aviso: no se pudieron podar releases viejos."
 
+  # Fuera de `medir` y dentro de un `if`: con SWITCHED=0 el trap ERR tomaría
+  # este release como fallido y borraría el directorio que está en uso.
+  echo
+  echo "▶ verificar logs en OpenObserve"
+  local logs_ok=1 inicio_logs=$SECONDS
+  if ! verificar_logs; then logs_ok=0; fi
+  NOMBRES+=("verificar logs")
+  TIEMPOS+=("$((SECONDS - inicio_logs))")
+
   resumen
+  if [ "$logs_ok" = 0 ]; then
+    echo "✗ El release quedó desplegado y activo, pero sus logs no llegan a OpenObserve." >&2
+    exit 1
+  fi
 }
 
 # Solo al ejecutarlo; `source` (pruebas) carga las funciones sin desplegar.

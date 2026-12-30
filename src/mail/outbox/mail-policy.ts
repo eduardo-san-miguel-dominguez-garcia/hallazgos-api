@@ -22,10 +22,12 @@ export function classifyMailError(error: unknown): {
   // cuenta: 535, EAUTH, SendAsDenied, o un 5.7.x en AUTH/MAIL o códigos
   // explícitos de autenticación del remitente (5.7.3/8/57/139). Un 5.7.x en
   // RCPT o DATA (p. ej. 550 5.7.1, 550 5.7.520) pertenece a un mensaje o
-  // destinatario y no debe pausar los correos de todos los demás.
+  // destinatario y no debe pausar los correos de todos los demás. Excepción:
+  // 5.7.705 (el tenant rebasó su límite de envío) y 5.7.708 (tráfico no
+  // aceptado) bloquean a toda la cuenta en cualquier fase.
   const senderAuthPhase =
     /^AUTH|^MAIL/i.test(e.command ?? '') ||
-    /\b5\.7\.(?:3|8|57|139)\b/.test(text);
+    /\b5\.7\.(?:3|8|57|139|705|708)\b/.test(text);
   if (
     e.responseCode === 535 ||
     e.code === 'EAUTH' ||

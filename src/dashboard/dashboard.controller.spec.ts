@@ -207,20 +207,32 @@ describe('DashboardController (HTTP)', () => {
     },
   );
 
-  it('acota las listas de ids de filtro a un máximo de 100 elementos ordenados', async () => {
-    const ids = Array.from({ length: 120 }, (_, i) => 120 - i).join(',');
-    await get('status-by-filters', {
+  it('acepta hasta 100 ids por filtro, ordenados, y rechaza más con 400', async () => {
+    const ids = (length: number) =>
+      Array.from({ length }, (_, i) => length - i).join(',');
+    const query = {
       manufacturingPlantId: '1',
       startDate: '01/10/2026',
       endDate: '31/10/2026',
-      areaIds: ids,
-    }).expect(200);
+    };
 
+    await get('status-by-filters', { ...query, areaIds: ids(100) }).expect(200);
     const passedAreaIds = service.findStatusByFilters.mock
       .calls[0][3] as number[];
     expect(passedAreaIds).toHaveLength(100);
     expect(passedAreaIds[0]).toBe(1);
     expect(passedAreaIds[99]).toBe(100);
+
+    for (const filter of ['areaIds', 'responsibleIds', 'mainTypeIds']) {
+      const res = await get('status-by-filters', {
+        ...query,
+        [filter]: ids(101),
+      }).expect(400);
+      expect(res.body.message).toBe(
+        'Selecciona como máximo 100 opciones por filtro.',
+      );
+    }
+    expect(service.findStatusByFilters).toHaveBeenCalledTimes(1);
   });
 
   it.each([
