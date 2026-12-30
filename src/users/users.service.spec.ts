@@ -79,6 +79,13 @@ describe('UsersService', () => {
     service = testing.service;
     cache = testing.get(CacheService);
     users = testing.repository(User);
+    Object.assign(users, {
+      manager: {
+        transaction: jest.fn(async (callback) =>
+          callback({ getRepository: () => users }),
+        ),
+      },
+    });
     observers = testing.repository(GembaWalkObserver);
     observers.count.mockResolvedValue(0);
     plants = testing.get(ManufacturingPlantsService);
@@ -418,6 +425,24 @@ describe('UsersService', () => {
       const [where] = lastPageArgs().where as Record<string, unknown>[];
       expect(operand((where.zones as { id: unknown }).id)).toEqual([3, 7]);
       expect(where).not.toHaveProperty('role');
+    });
+
+    it('con plantas permitidas acota los filtros de zonas y procesos a esas plantas', async () => {
+      await service.findAll({ zoneIds: ['99'], processId: 88 } as never, [1]);
+
+      const [where] = lastPageArgs().where as Record<string, unknown>[];
+      expect(
+        operand(
+          (where.zones as { manufacturingPlant: { id: unknown } })
+            .manufacturingPlant.id,
+        ),
+      ).toEqual([1]);
+      expect(
+        operand(
+          (where.processes as { manufacturingPlant: { id: unknown } })
+            .manufacturingPlant.id,
+        ),
+      ).toEqual([1]);
     });
 
     it('aplica los filtros de nombre, planta, rol y proceso', async () => {
@@ -795,6 +820,99 @@ describe('UsersService', () => {
         new NotFoundException('Usuario #99 no encontrado'),
       );
     });
+
+    it('con manufacturingPlantId acota la búsqueda a esa planta', async () => {
+      const u1 = buildUser({ id: 1, manufacturingPlants: [tepotzotlan] });
+      users.find.mockResolvedValue([u1]);
+
+      await expect(service.findManyByIds([1], 1)).resolves.toEqual([u1]);
+      expect(users.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            manufacturingPlants: { id: 1, isActive: true },
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('findActiveByIdsInPlant', () => {
+    it('devuelve [] si no hay IDs válidos sin consultar la base', async () => {
+      await expect(service.findActiveByIdsInPlant([], 1)).resolves.toEqual([]);
+      await expect(
+        service.findActiveByIdsInPlant([0, -1, NaN], 1),
+      ).resolves.toEqual([]);
+      expect(users.find).not.toHaveBeenCalled();
+    });
+
+    it('consulta usuarios activos pertenecientes a la planta indicada', async () => {
+      const active = buildUser({ id: 7, manufacturingPlants: [tepotzotlan] });
+      users.find.mockResolvedValue([active]);
+
+      await expect(
+        service.findActiveByIdsInPlant([7, 7, 8], 1),
+      ).resolves.toEqual([active]);
+      const [{ where }] = users.find.mock.calls[0] as [
+        { where: Record<string, unknown> },
+      ];
+      expect(operand(where.id)).toEqual([7, 8]);
+      expect(where.isActive).toBe(true);
+      expect(where.manufacturingPlants).toEqual({ id: 1, isActive: true });
+    });
+  });
+
+  describe('findOneForRequest y findOneForWrite', () => {
+    const manizales = buildManufacturingPlant({ id: 2, name: 'Manizales' });
+    const adminTepo = buildUser({
+      id: 1,
+      role: ROLE_ADMINISTRADOR,
+      manufacturingPlants: [tepotzotlan],
+    });
+
+    it('findOneForRequest recorta plantas, zonas y procesos a las plantas del solicitante', async () => {
+      const multi = buildUser({
+        id: 40,
+        manufacturingPlants: [tepotzotlan, manizales],
+        zones: [
+          { id: 10, name: 'Z1', manufacturingPlant: tepotzotlan },
+          { id: 11, name: 'Z2', manufacturingPlant: manizales },
+        ] as never,
+        processes: [
+          { id: 20, name: 'P1', manufacturingPlant: tepotzotlan },
+          { id: 21, name: 'P2', manufacturingPlant: manizales },
+        ] as never,
+      });
+      users.findOne.mockResolvedValue(multi);
+
+      const visible = await runAsUser(adminTepo, () =>
+        service.findOneForRequest(40),
+      );
+
+      expect(visible.manufacturingPlants.map((p) => p.id)).toEqual([1]);
+      expect(visible.zones.map((z) => z.id)).toEqual([10]);
+      expect(visible.processes.map((p) => p.id)).toEqual([20]);
+    });
+
+    it('findOneForRequest tolera zonas y procesos sin definir y findOneForWrite revisa todas las plantas', async () => {
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 41,
+          manufacturingPlants: [tepotzotlan, manizales],
+          zones: undefined as never,
+          processes: undefined as never,
+        }),
+      );
+
+      await expect(
+        runAsUser(adminTepo, () => service.findOneForWrite(41)),
+      ).rejects.toThrow(/plantas que no administras/);
+
+      const visible = await runAsUser(adminTepo, () =>
+        service.findOneForRequest(41),
+      );
+      expect(visible.zones).toEqual([]);
+      expect(visible.processes).toEqual([]);
+    });
   });
 
   describe.each([
@@ -1113,7 +1231,28 @@ describe('UsersService', () => {
       expect(zones.findAllByManufacturingPlantNames).not.toHaveBeenCalled();
     });
 
-    it('en una actualización parcial conserva nombre, correo, rol, zonas y procesos omitidos', async () => {
+    it('en una actualización parcial conserva nombre, correo, rol, zonas y procesos omitidos y poda los de plantas retiradas', async () => {
+      const manizales = buildManufacturingPlant({ id: 2, name: 'Manizales' });
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 30,
+          name: 'Antes',
+          email: 'antes@hallazgos.test',
+          role: ROLE_SUPERVISOR,
+          manufacturingPlants: [tepotzotlan, manizales],
+          zones: [
+            { id: 1 },
+            { id: 10, manufacturingPlant: tepotzotlan },
+            { id: 11, manufacturingPlant: manizales },
+          ] as never,
+          processes: [
+            { id: 2 },
+            { id: 20, manufacturingPlant: tepotzotlan },
+            { id: 21, manufacturingPlant: manizales },
+          ] as never,
+        }),
+      );
+
       await service.update(30, {
         manufacturingPlantNames: ['Tepotzotlán'],
       });
@@ -1123,12 +1262,65 @@ describe('UsersService', () => {
         name: 'Antes',
         email: 'antes@hallazgos.test',
         role: ROLE_SUPERVISOR,
-        zones: [{ id: 1 }],
-        processes: [{ id: 2 }],
+        zones: [{ id: 1 }, { id: 10, manufacturingPlant: tepotzotlan }],
+        processes: [{ id: 2 }, { id: 20, manufacturingPlant: tepotzotlan }],
         manufacturingPlants: [tepotzotlan],
       });
       expect(zones.findAllByManufacturingPlantNames).not.toHaveBeenCalled();
       expect(processes.findAllByManufacturingPlantNames).not.toHaveBeenCalled();
+    });
+
+    it('permite revocar todas las zonas y procesos de un supervisor con [] explícito', async () => {
+      await service.update(30, {
+        rule: ROLE_SUPERVISOR,
+        manufacturingPlantNames: ['Tepotzotlán'],
+        zoneNames: [],
+        processNames: [],
+      });
+
+      expect(savedUser()).toMatchObject({ zones: [], processes: [] });
+      expect(zones.findAllByManufacturingPlantNames).not.toHaveBeenCalled();
+      expect(processes.findAllByManufacturingPlantNames).not.toHaveBeenCalled();
+    });
+
+    it('en petición HTTP vuelve a validar plantas bajo bloqueo pesimista y tolera colecciones indefinidas', async () => {
+      const manizales = buildManufacturingPlant({ id: 2, name: 'Manizales' });
+      const adminTepo = buildUser({
+        id: 1,
+        role: ROLE_ADMINISTRADOR,
+        manufacturingPlants: [tepotzotlan],
+      });
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 30,
+          role: ROLE_SUPERVISOR,
+          manufacturingPlants: [tepotzotlan, manizales],
+        }),
+      );
+
+      await expect(
+        runAsUser(adminTepo, () =>
+          service.update(30, {
+            manufacturingPlantNames: ['Tepotzotlán'],
+          }),
+        ),
+      ).rejects.toThrow(/plantas que no administras/);
+
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 30,
+          role: ROLE_SUPERVISOR,
+          manufacturingPlants: [tepotzotlan],
+          zones: undefined as never,
+          processes: undefined as never,
+        }),
+      );
+      await runAsUser(adminTepo, () =>
+        service.update(30, {
+          manufacturingPlantNames: ['Tepotzotlán'],
+        }),
+      );
+      expect(savedUser()).toMatchObject({ zones: [], processes: [] });
     });
 
     it('con contraseña nueva la guarda hasheada y no la expone en la respuesta', async () => {
@@ -1235,13 +1427,51 @@ describe('UsersService', () => {
   });
 
   describe('remove', () => {
-    it('desactiva al usuario (no lo borra)', async () => {
-      users.findOne.mockResolvedValue(buildUser({ id: 30 }));
+    it('desactiva al usuario (no lo borra) y sube tokenVersion para revocar sesiones previas', async () => {
+      users.findOne.mockResolvedValue(buildUser({ id: 30, tokenVersion: 4 }));
 
       await service.remove(30);
 
-      expect(users.save).toHaveBeenCalledWith({ id: 30, isActive: false });
+      expect(users.save).toHaveBeenCalledWith({
+        id: 30,
+        isActive: false,
+        tokenVersion: 5,
+      });
       expect(users.delete).not.toHaveBeenCalled();
+    });
+
+    it('si tokenVersion es indefinido sube a 1 y revalida plantas bajo bloqueo en HTTP', async () => {
+      const manizales = buildManufacturingPlant({ id: 2, name: 'Manizales' });
+      const adminTepo = buildUser({
+        id: 1,
+        role: ROLE_ADMINISTRADOR,
+        manufacturingPlants: [tepotzotlan],
+      });
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 30,
+          tokenVersion: undefined as never,
+          manufacturingPlants: [tepotzotlan, manizales],
+        }),
+      );
+
+      await expect(
+        runAsUser(adminTepo, () => service.remove(30)),
+      ).rejects.toThrow(/plantas que no administras/);
+
+      users.findOne.mockResolvedValue(
+        buildUser({
+          id: 30,
+          tokenVersion: undefined as never,
+          manufacturingPlants: [tepotzotlan],
+        }),
+      );
+      await runAsUser(adminTepo, () => service.remove(30));
+      expect(users.save).toHaveBeenCalledWith({
+        id: 30,
+        isActive: false,
+        tokenVersion: 1,
+      });
     });
 
     it('debe lanzar NotFoundException y no desactivar si el usuario no existe', async () => {

@@ -155,8 +155,11 @@ export class UsersService {
     return this.findOne(user.id);
   }
 
-  /** No se aplica al lookup interno de autenticación, que aún no tiene req.user. */
-  async findOneForRequest(id: number): Promise<User> {
+  /**
+   * Lookup interno con alcance de planta sin recortar relaciones (para
+   * `findOneForWrite`, que necesita todas las plantas activas del usuario).
+   */
+  private async findVisibleForRequest(id: number): Promise<User> {
     const user = await this.findOne(id);
     const allowed = this.requestContext.manufacturingPlantIds;
     if (
@@ -169,13 +172,29 @@ export class UsersService {
     return user;
   }
 
+  /** No se aplica al lookup interno de autenticación, que aún no tiene req.user. */
+  async findOneForRequest(id: number): Promise<User> {
+    const user = await this.findVisibleForRequest(id);
+    const allowed = new Set(this.requestContext.manufacturingPlantIds);
+    user.manufacturingPlants = user.manufacturingPlants.filter((plant) =>
+      allowed.has(Number(plant.id)),
+    );
+    user.zones = (user.zones ?? []).filter((zone) =>
+      allowed.has(Number(zone.manufacturingPlant?.id)),
+    );
+    user.processes = (user.processes ?? []).filter((process) =>
+      allowed.has(Number(process.manufacturingPlant?.id)),
+    );
+    return user;
+  }
+
   /**
    * Usuario que el administrador en sesión puede modificar o dar de baja:
    * visible (comparte una planta) y con todas sus plantas dentro de las
    * del administrador (ver assertManagesAllPlants).
    */
   async findOneForWrite(id: number): Promise<User> {
-    const user = await this.findOneForRequest(id);
+    const user = await this.findVisibleForRequest(id);
     assertManagesAllPlants(
       user.manufacturingPlants,
       this.requestContext.manufacturingPlantIds,
@@ -235,6 +254,10 @@ export class UsersService {
             (id) =>
               !manufacturingPlantId || id === Number(manufacturingPlantId),
           );
+    const plantScope =
+      plantIds !== undefined
+        ? { manufacturingPlant: { id: In(plantIds) } }
+        : {};
     const base: FindOptionsWhere<User> = {
       ...(!includeInactive && { isActive: true }),
       ...(name && { name: ILike(`%${name}%`) }),
@@ -242,9 +265,16 @@ export class UsersService {
         manufacturingPlants: { id: In(plantIds) },
       }),
       ...(rule && { role: rule }),
-      ...(zoneIds?.length && { zones: { id: In(zoneIds.map(Number)) } }),
-      ...(zoneId && { zones: { id: In([zoneId]) }, role: ROLE_SUPERVISOR }),
-      ...(processId && { processes: { id: In([processId]) } }),
+      ...(zoneIds?.length && {
+        zones: { id: In(zoneIds.map(Number)), ...plantScope },
+      }),
+      ...(zoneId && {
+        zones: { id: In([zoneId]), ...plantScope },
+        role: ROLE_SUPERVISOR,
+      }),
+      ...(processId && {
+        processes: { id: In([processId]), ...plantScope },
+      }),
     };
 
     const where: FindOptionsWhere<User>[] = search
@@ -288,7 +318,11 @@ export class UsersService {
    * ("client is already executing a query") y dejará de funcionar en pg 9.
    * `relations` acepta anidadas, p. ej. 'zones.manufacturingPlant'.
    */
-  private async loadAssignments(users: User[], relations: string[]) {
+  private async loadAssignments(
+    users: User[],
+    relations: string[],
+    repository: Repository<User> = this.userRepository,
+  ) {
     const byId = new Map(users.map((user) => [user.id, user]));
     const ids = [...byId.keys()];
 
@@ -298,7 +332,7 @@ export class UsersService {
       );
       // Todos los llamadores piden zonas y procesos (con sus plantas).
 
-      const rows = await this.userRepository.find({
+      const rows = await repository.find({
         where: { id: In(ids) },
         relations: nested,
       });
@@ -424,8 +458,11 @@ export class UsersService {
 
   // Usuario con zonas y procesos (editar y vistas de detalle). Solo plantas
   // activas.
-  async findOne(id: number): Promise<User> {
-    const user = await this.userRepository.findOne({
+  async findOne(
+    id: number,
+    repository: Repository<User> = this.userRepository,
+  ): Promise<User> {
+    const user = await repository.findOne({
       where: {
         id,
         isActive: true,
@@ -436,20 +473,27 @@ export class UsersService {
 
     if (!user) throw new NotFoundException(`Usuario #${id} no encontrado`);
 
-    await this.loadAssignments([user], this.listRelations);
+    await this.loadAssignments([user], this.listRelations, repository);
     return keepMatching(user, { plant: (plant) => plant.isActive });
   }
 
   /**
    * Varios usuarios activos con sus plantas activas en una sola consulta
-   * (evita N+1 al reasignar responsables dentro de una transacción).
+   * (evita N+1 al reasignar responsables dentro de una transacción). Con
+   * `manufacturingPlantId`, devuelve el mismo 404 para cuentas de otra planta.
    */
-  async findManyByIds(ids: number[]): Promise<User[]> {
+  async findManyByIds(
+    ids: number[],
+    manufacturingPlantId?: number,
+  ): Promise<User[]> {
     const users = await this.userRepository.find({
       where: {
         id: In(ids),
         isActive: true,
-        manufacturingPlants: { isActive: true },
+        manufacturingPlants:
+          manufacturingPlantId !== undefined
+            ? { id: manufacturingPlantId, isActive: true }
+            : { isActive: true },
       },
       relations: ['manufacturingPlants'],
     });
@@ -461,6 +505,28 @@ export class UsersService {
     return ids.map((id) =>
       keepMatching(byId.get(id), { plant: (plant) => plant.isActive }),
     );
+  }
+
+  /**
+   * Filtra una lista de IDs a los usuarios que siguen activos y asignados
+   * a `manufacturingPlantId` (evita enviar avisos con fotos a cuentas
+   * desactivadas o retiradas de la planta).
+   */
+  async findActiveByIdsInPlant(
+    ids: number[],
+    manufacturingPlantId: number,
+  ): Promise<User[]> {
+    const unique = [
+      ...new Set(ids.filter((id) => Number.isInteger(id) && id > 0)),
+    ];
+    if (!unique.length) return [];
+    return this.userRepository.find({
+      where: {
+        id: In(unique),
+        isActive: true,
+        manufacturingPlants: { id: manufacturingPlantId, isActive: true },
+      },
+    });
   }
 
   async findSupervisor({
@@ -615,8 +681,6 @@ export class UsersService {
   }
 
   async update(id: number, updateUserDto: UpdateUserDto): Promise<User> {
-    const user = await this.findOne(id);
-
     const {
       name,
       email,
@@ -631,53 +695,94 @@ export class UsersService {
     const manufacturingPlants = await this.resolvePlants(
       manufacturingPlantNames,
     );
+    const hashedPassword = password ? await argon2.hash(password) : null;
 
-    const nextRole = rule ?? user.role;
+    return this.userRepository.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(User);
+      // Bloqueo pesimista sobre la fila de usuario: evita carreras TOCTOU
+      // con cambios de plantas y lost-updates sobre tokenVersion/isActive.
+      const locked = await repo.findOne({
+        where: { id, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException(`Usuario #${id} no encontrado`);
 
-    if (nextRole === ROLE_SUPERVISOR) {
-      if (zoneNames !== undefined) {
-        this.assertQualifiedAssignmentsInPlants(
-          zoneNames,
-          manufacturingPlants,
-          'Zona',
+      const user = await this.findOne(id, repo);
+      if (this.requestContext.currentUserOrNull) {
+        assertManagesAllPlants(
+          user.manufacturingPlants,
+          this.requestContext.manufacturingPlantIds,
         );
-        user.zones =
-          await this.zonesService.findAllByManufacturingPlantNames(zoneNames);
       }
-      if (processNames !== undefined) {
-        this.assertQualifiedAssignmentsInPlants(
-          processNames,
-          manufacturingPlants,
-          'Proceso',
-        );
-        user.processes =
-          await this.processesService.findAllByManufacturingPlantNames(
-            processNames,
+
+      const nextRole = rule ?? user.role;
+      const allowedPlantIds = new Set(
+        manufacturingPlants.map((plant) => Number(plant.id)),
+      );
+
+      if (nextRole === ROLE_SUPERVISOR) {
+        if (zoneNames !== undefined) {
+          this.assertQualifiedAssignmentsInPlants(
+            zoneNames,
+            manufacturingPlants,
+            'Zona',
           );
+          user.zones = zoneNames.length
+            ? await this.zonesService.findAllByManufacturingPlantNames(
+                zoneNames,
+              )
+            : [];
+        } else {
+          user.zones = (user.zones ?? []).filter(
+            (zone) =>
+              !zone.manufacturingPlant ||
+              allowedPlantIds.has(Number(zone.manufacturingPlant.id)),
+          );
+        }
+        if (processNames !== undefined) {
+          this.assertQualifiedAssignmentsInPlants(
+            processNames,
+            manufacturingPlants,
+            'Proceso',
+          );
+          user.processes = processNames.length
+            ? await this.processesService.findAllByManufacturingPlantNames(
+                processNames,
+              )
+            : [];
+        } else {
+          user.processes = (user.processes ?? []).filter(
+            (process) =>
+              !process.manufacturingPlant ||
+              allowedPlantIds.has(Number(process.manufacturingPlant.id)),
+          );
+        }
+      } else {
+        user.zones = [];
+        user.processes = [];
       }
-    } else {
-      user.zones = [];
-      user.processes = [];
-    }
 
-    if (name !== undefined) user.name = name;
-    if (email !== undefined) user.email = email;
-    if (password) {
-      user.password = await argon2.hash(password);
-      // Contraseña nueva: se cierran las sesiones abiertas de ese usuario.
-      user.tokenVersion = (user.tokenVersion ?? 0) + 1;
-    }
-    user.role = nextRole;
-    user.manufacturingPlants = manufacturingPlants;
-    // Opcional: una UI anterior no la manda y se conserva la actual.
-    if (plantNotifications !== undefined)
-      user.plantNotifications = plantNotifications;
+      if (name !== undefined) user.name = name;
+      if (email !== undefined) user.email = email;
+      if (hashedPassword) {
+        user.password = hashedPassword;
+        // Contraseña nueva: se cierran las sesiones abiertas de ese usuario.
+        user.tokenVersion = (locked.tokenVersion ?? 0) + 1;
+      } else {
+        user.tokenVersion = locked.tokenVersion;
+      }
+      user.role = nextRole;
+      user.manufacturingPlants = manufacturingPlants;
+      // Opcional: una UI anterior no la manda y se conserva la actual.
+      if (plantNotifications !== undefined)
+        user.plantNotifications = plantNotifications;
 
-    const saved = await this.userRepository.save({ ...user });
-    const response = Object.assign(new User(), saved);
-    // `save()` devuelve el objeto con `password` asignado; nunca exponer el hash.
-    delete response.password;
-    return response;
+      const saved = await repo.save({ ...user });
+      const response = Object.assign(new User(), saved);
+      // `save()` devuelve el objeto con `password` asignado; nunca exponer el hash.
+      delete response.password;
+      return response;
+    });
   }
 
   /**
@@ -739,11 +844,28 @@ export class UsersService {
   }
 
   async remove(id: number): Promise<User> {
-    await this.findOne(id);
+    return this.userRepository.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(User);
+      const locked = await repo.findOne({
+        where: { id, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException(`Usuario #${id} no encontrado`);
 
-    return await this.userRepository.save({
-      id,
-      isActive: false,
+      const user = await this.findOne(id, repo);
+      if (this.requestContext.currentUserOrNull) {
+        assertManagesAllPlants(
+          user.manufacturingPlants,
+          this.requestContext.manufacturingPlantIds,
+        );
+      }
+
+      return repo.save({
+        id,
+        isActive: false,
+        // Sube tokenVersion para que JWTs previos nunca revivan si la cuenta se reactiva.
+        tokenVersion: (locked.tokenVersion ?? 0) + 1,
+      });
     });
   }
 }

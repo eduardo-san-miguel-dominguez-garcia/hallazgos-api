@@ -626,11 +626,15 @@ export class EvidencesService {
     let plantUsers: User[];
     try {
       // La planta 3 conserva su lista de destinatarios. En las demás,
-      // el cierre se notifica únicamente a quien creó el hallazgo.
+      // el cierre se notifica únicamente a quien creó el hallazgo, siempre
+      // que siga activo y asignado a esa planta.
       plantUsers = notifyCreator
-        ? evidenceCurrent.user?.email
-          ? [evidenceCurrent.user]
-          : []
+        ? (
+            await this.usersService.findActiveByIdsInPlant(
+              evidenceCurrent.user?.id ? [Number(evidenceCurrent.user.id)] : [],
+              Number(manufacturingPlant.id),
+            )
+          ).filter((user) => Boolean(user.email))
         : await this.usersService.findAllByPlant(manufacturingPlant.id);
 
       if (this.configService.get<string>('environment') === ENV_DEVELOPMENT) {
@@ -766,12 +770,18 @@ export class EvidencesService {
       repository,
     );
 
-    // Persistir antes del commit; el worker realizara el envio SMTP.
-    await this.notifyInProgressByEmail(
-      evidence.user,
-      requestUser,
-      evidenceUpdated,
+    // Persistir antes del commit solo si el creador sigue activo en la planta.
+    const [activeCreator] = await this.usersService.findActiveByIdsInPlant(
+      evidence.user?.id ? [Number(evidence.user.id)] : [],
+      Number(evidence.manufacturingPlant.id),
     );
+    if (activeCreator) {
+      await this.notifyInProgressByEmail(
+        activeCreator,
+        requestUser,
+        evidenceUpdated,
+      );
+    }
 
     return evidenceUpdated;
   }
@@ -1669,24 +1679,10 @@ export class EvidencesService {
     let nextResponsibles: User[] = [];
 
     if (responsibleIds.length > 0) {
-      nextResponsibles = await this.usersService.findManyByIds(responsibleIds);
-
-      const invalidResponsibleIds = nextResponsibles
-        .filter(
-          (responsible) =>
-            !responsible.manufacturingPlants.some(
-              (manufacturingPlant) =>
-                Number(manufacturingPlant.id) ===
-                Number(evidence.manufacturingPlant.id),
-            ),
-        )
-        .map((responsible) => responsible.id);
-
-      if (invalidResponsibleIds.length > 0) {
-        throw new BadRequestException(
-          `Los usuarios ${invalidResponsibleIds.join(', ')} no pertenecen a la planta del hallazgo`,
-        );
-      }
+      nextResponsibles = await this.usersService.findManyByIds(
+        responsibleIds,
+        Number(evidence.manufacturingPlant.id),
+      );
     }
 
     const reassignedAt = new Date();
@@ -1723,9 +1719,15 @@ export class EvidencesService {
 
     const evidenceUpdated = await this.findOne(evidence.id, repository);
 
+    const activePreviousResponsibles =
+      await this.usersService.findActiveByIdsInPlant(
+        previousResponsibles.map((user) => Number(user.id)),
+        Number(evidence.manufacturingPlant.id),
+      );
+
     const usersToNotifyMap = new Map<number, User>();
 
-    [...previousResponsibles, ...evidenceUpdated.responsibles].forEach(
+    [...activePreviousResponsibles, ...evidenceUpdated.responsibles].forEach(
       (user) => {
         usersToNotifyMap.set(Number(user.id), user);
       },

@@ -265,6 +265,26 @@ describe('OpenObserveLogger', () => {
     );
   });
 
+  it('coalesce llamadas concurrentes a flush() sin encadenar promesas', async () => {
+    let release!: () => void;
+    const fetchFn = jest.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(okResponse);
+        }),
+    );
+    const { logger } = createLogger({ fetchFn, maxBatchSize: 1 });
+
+    logger.ship({ level: 'log', message: 'a' });
+    const first = logger.flush();
+    const second = logger.flush();
+    expect(second).toBe(first);
+
+    release();
+    await first;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
   it('usa fetch global si no se le pasa otro', async () => {
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')

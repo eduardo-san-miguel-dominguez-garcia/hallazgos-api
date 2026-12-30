@@ -182,6 +182,18 @@ describe('EvidencesService', () => {
     usersService.findManyByIds.mockImplementation(async (ids) =>
       ids.map((id) => (id === 1 ? devUser : reporter)),
     );
+    usersService.findActiveByIdsInPlant.mockImplementation(async (ids) => {
+      const known = new Map<number, User>([
+        [devUser.id, devUser],
+        [reporter.id, reporter],
+        [supervisor.id, supervisor],
+        [responsible.id, responsible],
+        [plantUser.id, plantUser],
+      ]);
+      return ids
+        .map((id) => known.get(id))
+        .filter((user): user is User => Boolean(user));
+    });
     usersService.findSupervisor.mockResolvedValue([supervisor]);
     usersService.findProcesses.mockResolvedValue([responsible]);
     usersService.findAllByPlant.mockResolvedValue([plantUser]);
@@ -1251,8 +1263,19 @@ describe('EvidencesService', () => {
           [newResponsible.id, newResponsible],
           [outsider.id, outsider],
         ]);
-        usersService.findManyByIds.mockImplementation(async (ids) =>
-          ids.map((id) => users.get(id)),
+        usersService.findManyByIds.mockImplementation(async (ids, plantId) =>
+          ids.map((id) => {
+            const found = users.get(id);
+            const inTargetPlant =
+              plantId === undefined ||
+              found?.manufacturingPlants?.some(
+                (p) => Number(p.id) === Number(plantId),
+              );
+            if (!found || !inTargetPlant) {
+              throw new NotFoundException(`Usuario #${id} no encontrado`);
+            }
+            return found;
+          }),
         );
       });
 
@@ -1381,13 +1404,20 @@ describe('EvidencesService', () => {
         expect(mail.sendReassign).not.toHaveBeenCalled();
       });
 
-      it('responde 400 si el nuevo responsable no es de la planta', async () => {
+      it('responde 404 si el nuevo responsable no es de la planta (sin filtrar existencia)', async () => {
         await expect(reassign(supervisor, [outsider.id])).rejects.toThrow(
-          new BadRequestException(
-            `Los usuarios ${outsider.id} no pertenecen a la planta del hallazgo`,
-          ),
+          new NotFoundException(`Usuario #${outsider.id} no encontrado`),
         );
         expect(evidences.save).not.toHaveBeenCalled();
+      });
+
+      it('no notifica a responsables anteriores desactivados o fuera de la planta', async () => {
+        usersService.findActiveByIdsInPlant.mockResolvedValueOnce([]);
+
+        await reassign(supervisor, [newResponsible.id]);
+        await flushBackgroundWork();
+
+        expect(recipientIds(mail.sendReassign)).toEqual([newResponsible.id]);
       });
 
       it('quien solo reportó no puede reasignar (403)', async () => {
@@ -1637,14 +1667,43 @@ describe('EvidencesService', () => {
       );
     });
 
-    it('sin correo del creador no usa a los usuarios de la planta como alternativa', async () => {
+    it('sin correo del creador o si fue revocado no usa a los usuarios de la planta como alternativa', async () => {
+      usersService.findActiveByIdsInPlant.mockResolvedValueOnce([
+        buildUser({ id: reporter.id, email: '' }),
+      ]);
       await notify(1, 'solution', buildUser({ id: reporter.id, email: '' }));
+
+      usersService.findActiveByIdsInPlant.mockResolvedValueOnce([]);
+      await notify(1, 'solution', null as never);
 
       expect(mail.sendSolution).not.toHaveBeenCalled();
       expect(usersService.findAllByPlant).not.toHaveBeenCalled();
       expect(logWarn).toHaveBeenCalledWith(
         expect.stringContaining('No se ha encontrado el creador con correo'),
       );
+    });
+
+    it('en progreso no envía correo si el creador fue desactivado o removido de la planta', async () => {
+      stored = [
+        buildEvidence({
+          id: 99,
+          manufacturingPlant: plant,
+          user: undefined as never,
+          supervisors: [supervisor],
+          responsibles: [responsible],
+        }),
+      ];
+      evidences.save.mockImplementation(async (e) => e as Evidence);
+      usersService.findActiveByIdsInPlant.mockResolvedValueOnce([]);
+
+      await runAsUser(supervisor, () =>
+        service.saveProcessStart(99, {
+          filename: 'p.png',
+        } as Express.Multer.File),
+      );
+      await flushBackgroundWork();
+
+      expect(mail.sendInProgress).not.toHaveBeenCalled();
     });
 
     it.each(['create', 'cancel'])(

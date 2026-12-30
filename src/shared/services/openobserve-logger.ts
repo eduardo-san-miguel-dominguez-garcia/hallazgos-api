@@ -61,7 +61,7 @@ export class OpenObserveLogger extends ConsoleLogger {
   private readonly maxQueueSize: number;
   private readonly fetchFn: typeof fetch;
   private readonly timer: NodeJS.Timeout;
-  private sending: Promise<void> = Promise.resolve();
+  private activeFlush: Promise<void> | null = null;
   private failing = false;
 
   // `observeOptions` y no `options`: ConsoleLogger ya usa ese nombre.
@@ -93,14 +93,19 @@ export class OpenObserveLogger extends ConsoleLogger {
     if (this.queue.length >= this.maxBatchSize) void this.flush();
   }
 
-  /** Envía lo pendiente; los envíos no se traslapan. */
+  /** Envía lo pendiente; los envíos no se traslapan ni acumulan promesas. */
   flush(): Promise<void> {
-    this.sending = this.sending.then(async () => {
-      while (this.queue.length) {
-        await this.send(this.queue.splice(0, this.maxBatchSize));
+    if (this.activeFlush !== null) return this.activeFlush;
+    this.activeFlush = (async () => {
+      try {
+        while (this.queue.length) {
+          await this.send(this.queue.splice(0, this.maxBatchSize));
+        }
+      } finally {
+        this.activeFlush = null;
       }
-    });
-    return this.sending;
+    })();
+    return this.activeFlush;
   }
 
   /** Detiene el envío periódico y manda lo pendiente. */

@@ -16,6 +16,7 @@ import {
   runInRequest,
 } from '../../test/utils/index.js';
 import { MailService } from '../mail/mail.service.js';
+import { CacheService } from '../shared/cache/cache.service.js';
 import { RateLimitService } from '../shared/rate-limit/rate-limit.service.js';
 import { User } from '../users/entities/user.entity.js';
 import { AuthService } from './auth.service.js';
@@ -33,6 +34,7 @@ describe('AuthService', () => {
   let users: RepositoryMock<User>;
   let mail: jest.Mocked<MailService>;
   let rateLimit: jest.Mocked<RateLimitService>;
+  let cache: jest.Mocked<CacheService>;
   let jwtService: JwtService;
   let passwordHash: string;
   // "Tabla" de usuarios: findOne busca por email o id (y activos);
@@ -51,6 +53,7 @@ describe('AuthService', () => {
         { provide: ConfigService, useValue: config },
         mockProvider(MailService),
         mockProvider(RateLimitService),
+        mockProvider(CacheService),
       ],
     });
     service = testing.service;
@@ -59,6 +62,8 @@ describe('AuthService', () => {
     mail.sendForgotPassword.mockResolvedValue(undefined);
     rateLimit = testing.get(RateLimitService);
     rateLimit.consume.mockResolvedValue(null);
+    cache = testing.get(CacheService);
+    cache.invalidateKeys.mockResolvedValue(undefined);
     jwtService = testing.moduleRef.get(JwtService);
 
     users.findOne.mockImplementation(async ({ where }) => {
@@ -201,11 +206,17 @@ describe('AuthService', () => {
       ).rejects.toThrow(new UnauthorizedException('Credenciales no válidas'));
     });
 
-    it('si la verificación de relleno falla (correo inexistente) responde el mismo 401', async () => {
-      // argon2 rechaza una contraseña que no es texto: el error se ignora.
+    it('si la verificación falla (correo inexistente o contraseña no textual) responde el mismo 401', async () => {
+      // argon2 rechaza una contraseña que no es texto: el error se ignora en ambos caminos.
       await expect(
         service.login({
           email: 'nadie@hallazgos.test',
+          password: undefined as never,
+        }),
+      ).rejects.toThrow(new UnauthorizedException('Credenciales no válidas'));
+      await expect(
+        service.login({
+          email: 'persona@hallazgos.test',
           password: undefined as never,
         }),
       ).rejects.toThrow(new UnauthorizedException('Credenciales no válidas'));
@@ -308,6 +319,9 @@ describe('AuthService', () => {
       const current = jwtService.verify(tokenFromCookie(cookie));
       expect(current.tv).toBe(1);
       expect(isCurrentSession(current, user)).toBe(true);
+      expect(cache.invalidateKeys).toHaveBeenCalledWith([
+        'cache:sessions:user:7',
+      ]);
     });
 
     it('solo una solicitud simultánea puede usar el mismo token de recuperación', async () => {
@@ -442,6 +456,9 @@ describe('AuthService', () => {
       const cookie = await runAsUser(table[0], () => service.logoutAll());
 
       expect(users.update).toHaveBeenCalledWith({ id: 7 }, expect.any(Object));
+      expect(cache.invalidateKeys).toHaveBeenCalledWith([
+        'cache:sessions:user:7',
+      ]);
       expect(table[0].tokenVersion).toBe(1);
       expect(isCurrentSession(previous, table[0])).toBe(false);
       // No toca a otros usuarios.

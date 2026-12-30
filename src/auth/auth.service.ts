@@ -24,6 +24,7 @@ import {
 } from './jwt.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { apiError, ERROR_CODES } from '../shared/errors/error-codes.js';
+import { CacheService } from '../shared/cache/cache.service.js';
 import {
   MEXICO_DAY,
   RateLimitService,
@@ -60,6 +61,7 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly mailService: MailService,
     private readonly rateLimit: RateLimitService,
+    private readonly cache: CacheService,
   ) {
     this.environment = this.configService.get<string>('environment');
     this.nameCookie = 'token';
@@ -143,7 +145,7 @@ export class AuthService {
       );
     }
 
-    if (!(await argon2.verify(user.password, password))) {
+    if (!(await argon2.verify(user.password, password).catch(() => false))) {
       throw new UnauthorizedException(
         apiError(INVALID_CREDENTIALS, ERROR_CODES.invalidCredentials),
       );
@@ -202,6 +204,10 @@ export class AuthService {
       { password: nextHash, tokenVersion: () => '"tokenVersion" + 1' },
     );
     if (affected !== 1) throw new UnauthorizedException(INVALID_RESET_TOKEN);
+    // Repository.update() no dispara EntitySubscriber.afterUpdate: invalida
+    // el caché de sesión explícitamente para revocar el token anterior y
+    // aceptar el nuevo de inmediato.
+    await this.cache.invalidateKeys([`cache:sessions:user:${user.id}`]);
 
     this.logger.log(`Contraseña restablecida para el usuario ${user.id}`);
 
@@ -232,6 +238,7 @@ export class AuthService {
       { id: userId },
       { tokenVersion: () => '"tokenVersion" + 1' },
     );
+    await this.cache.invalidateKeys([`cache:sessions:user:${userId}`]);
     this.logger.log(
       `Sesiones cerradas en todos los dispositivos del usuario ${userId}`,
     );

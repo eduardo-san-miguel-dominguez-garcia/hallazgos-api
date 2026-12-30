@@ -115,6 +115,35 @@ describe('DTOs de usuarios', () => {
         invalidFields(UpdateUserDto, { ...validUser, ...override }),
       ).resolves.toEqual(['manufacturingPlantNames']);
     });
+
+    it('conserva [] explícito en zoneNames/processNames y trata omitido/vacío como undefined', () => {
+      const revoked = plainToInstance(UpdateUserDto, {
+        ...validUser,
+        zoneNames: [],
+        processNames: [],
+      });
+      expect(revoked.zoneNames).toEqual([]);
+      expect(revoked.processNames).toEqual([]);
+
+      const omitted = plainToInstance(UpdateUserDto, {
+        ...validUser,
+        zoneNames: '',
+        processNames: null,
+      });
+      expect(omitted.zoneNames).toBeUndefined();
+      expect(omitted.processNames).toBeUndefined();
+
+      const fromArrayAndCsv = plainToInstance(UpdateUserDto, {
+        ...validUser,
+        zoneNames: [' Tepotzotlán - Almacén ', ''],
+        processNames: 'Tepotzotlán - Producción, Tepotzotlán - Calidad',
+      });
+      expect(fromArrayAndCsv.zoneNames).toEqual(['Tepotzotlán - Almacén']);
+      expect(fromArrayAndCsv.processNames).toEqual([
+        'Tepotzotlán - Producción',
+        'Tepotzotlán - Calidad',
+      ]);
+    });
   });
 
   describe('QueryUserDto.orderBy', () => {

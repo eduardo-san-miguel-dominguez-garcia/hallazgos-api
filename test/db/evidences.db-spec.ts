@@ -360,13 +360,13 @@ describe('E2E: hallazgos', () => {
         .expect(409);
     });
 
-    it('reasignar a un usuario de otra planta responde 400', async () => {
+    it('reasignar a un usuario de otra planta responde 404', async () => {
       const { id } = await saveEvidence(e2e.dataSource, e2e.base);
 
       await e2e
         .call('patch', `/evidences/reassign/${id}`, e2e.tokens.supervisor)
         .send({ responsibleIds: [e2e.base.users.generalColombia.id] })
-        .expect(400);
+        .expect(404);
       await e2e
         .call('patch', `/evidences/reassign/${id}`, e2e.tokens.supervisor)
         .send({ responsibleIds: [e2e.base.users.admin.id] })

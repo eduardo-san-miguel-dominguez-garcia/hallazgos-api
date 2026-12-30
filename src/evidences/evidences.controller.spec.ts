@@ -59,6 +59,10 @@ describe('EvidencesController (HTTP)', () => {
       ['sin planta', { ...valid, manufacturingPlantId: undefined }],
       ['con un campo no permitido', { ...valid, extra: 'x' }],
       ['con prioridad negativa', { ...valid, priorityDays: '-1' }],
+      [
+        'con descripción de más de 5000 caracteres',
+        { ...valid, description: 'x'.repeat(5001) },
+      ],
     ])('responde 400 %s', async (_c, body) => {
       const fields = Object.fromEntries(
         Object.entries(body).filter(([, value]) => value !== undefined),
@@ -119,11 +123,16 @@ describe('EvidencesController (HTTP)', () => {
       });
     });
 
-    it('un comentario vacío responde 400', async () => {
+    it('un comentario vacío o de más de 5000 caracteres responde 400', async () => {
       await http
         .http()
         .post('/evidences/add/comment/12')
         .send({ comment: '' })
+        .expect(400);
+      await http
+        .http()
+        .post('/evidences/add/comment/12')
+        .send({ comment: 'x'.repeat(5001) })
         .expect(400);
 
       expect(service.addComment).not.toHaveBeenCalled();
