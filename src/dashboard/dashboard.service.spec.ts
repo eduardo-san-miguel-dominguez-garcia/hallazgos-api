@@ -5,6 +5,10 @@ import {
   type RepositoryMock,
   runAsUser,
 } from '../../test/utils/index.js';
+import {
+  RESTRICTED_TEST_EMAIL,
+  useRestrictedDashboardAccount,
+} from '../../test/utils/restricted-dashboard.js';
 import { RequestContextService } from '../shared/services/request-context.service.js';
 import { ManufacturingPlant } from '../manufacturing-plants/entities/manufacturing-plant.entity.js';
 import { Evidence } from '../evidences/entities/evidence.entity.js';
@@ -22,6 +26,8 @@ const responsibleFilter = (ids: number[]) => [
 ];
 
 describe('DashboardService: reglas y resultados de reportes', () => {
+  useRestrictedDashboardAccount();
+
   let service: DashboardService,
     plants: RepositoryMock<ManufacturingPlant>,
     evidence: RepositoryMock<Evidence>,
@@ -61,7 +67,7 @@ describe('DashboardService: reglas y resultados de reportes', () => {
       ),
     ).resolves.toEqual({ restricted: false, plants: [1, 3] });
     await expect(
-      scope(buildUser({ ...user, email: 'GLORA@hadainternational.com ' })),
+      scope(buildUser({ ...user, email: 'RESTRINGIDO@hallazgos.test ' })),
     ).resolves.toEqual({ restricted: true, plants: [1, 2] });
   });
   const cases = [
@@ -429,7 +435,7 @@ describe('DashboardService: reglas y resultados de reportes', () => {
   describe('restricción de tipos del usuario', () => {
     const restricted = buildUser({
       ...user,
-      email: ' GLÓRA@HADAINTERNATIONAL.COM ',
+      email: ' RESTRINGÍDO@HALLAZGOS.TEST ',
     });
     const call = (ids?: number[]) =>
       as(
@@ -1371,7 +1377,7 @@ describe('DashboardService: reglas y resultados de reportes', () => {
 
       await as(
         () => service.findStatusByFilters(1, start, end),
-        buildUser({ ...user, email: 'glora@hadainternational.com' }),
+        buildUser({ ...user, email: RESTRICTED_TEST_EMAIL }),
       );
 
       expect(qb().andWhere).toHaveBeenCalledWith(

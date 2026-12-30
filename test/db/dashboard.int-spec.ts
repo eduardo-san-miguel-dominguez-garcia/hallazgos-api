@@ -14,6 +14,10 @@ import { MainType } from '../../src/main-types/entities/main-type.entity.js';
 import { User } from '../../src/users/entities/user.entity.js';
 import { createE2eApp, type E2eApp } from './e2e-app.js';
 import { saveEvidence, STATUSES, TEST_PASSWORD } from './fixtures.js';
+import {
+  RESTRICTED_TEST_EMAIL,
+  useRestrictedDashboardAccount,
+} from '../utils/restricted-dashboard.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const ddmmyyyy = (date: Date) =>
@@ -521,9 +525,10 @@ describe('Integración: dashboard', () => {
     });
   });
 
-  // Regla escrita en el código: para glora@hadainternational.com el dashboard
+  // Regla escrita en el código: para RESTRICTED_DASHBOARD_EMAILS el dashboard
   // excluye "Comportamiento inseguro" y "Condición insegura".
   describe('usuario con tipos restringidos', () => {
+    useRestrictedDashboardAccount();
     let token: string;
 
     beforeAll(async () => {
@@ -532,12 +537,12 @@ describe('Integración: dashboard', () => {
         .save({ name: 'Acto seguro' });
       await e2e.dataSource.getRepository(User).save({
         name: 'Usuario restringido',
-        email: 'glora@hadainternational.com',
+        email: RESTRICTED_TEST_EMAIL,
         password: await argon2.hash(TEST_PASSWORD),
         role: 'Administrador',
         manufacturingPlants: [e2e.base.plants.tepotzotlan],
       });
-      token = await e2e.login('glora@hadainternational.com');
+      token = await e2e.login(RESTRICTED_TEST_EMAIL);
     });
 
     it('status-by-filters no cuenta "Condición insegura"', async () => {

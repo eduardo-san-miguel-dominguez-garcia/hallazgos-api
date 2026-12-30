@@ -12,11 +12,10 @@ export const HDS_ONLY_EMAILS: readonly string[] = [
 
 /**
  * Su dashboard no ofrece "Comportamiento inseguro" ni "Condición insegura"
- * entre los tipos de hallazgo.
+ * entre los tipos de hallazgo, y sus gráficas no los cuentan. Hoy ninguna
+ * cuenta lo usa.
  */
-export const RESTRICTED_DASHBOARD_EMAILS: readonly string[] = [
-  'glora@hadainternational.com',
-];
+export const RESTRICTED_DASHBOARD_EMAILS: readonly string[] = [];
 
 const inList = (list: readonly string[], user: Pick<User, 'email'>) =>
   list.includes(
