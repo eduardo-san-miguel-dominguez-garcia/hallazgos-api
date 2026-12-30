@@ -56,7 +56,7 @@ propio archivo.
 
 ## GitHub Actions
 
-El job `database-tests` de `.github/workflows/deploy.yml` usa PostgreSQL 18.6
+El job `database-tests` de `.github/workflows/deploy.yml` usa PostgreSQL 18.7
 (la misma versión que producción y `compose.ci.yaml`) como servicio temporal del runner, con la base `hallazgos_test` y credenciales
 exclusivas de CI. El contenedor se elimina al terminar el job y el deploy por
 SSH requiere que pasen tanto las pruebas unitarias como las de base de datos.

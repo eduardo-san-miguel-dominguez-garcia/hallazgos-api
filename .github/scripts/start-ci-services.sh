@@ -7,7 +7,7 @@
 # Ahora cada imagen se busca en varios registros, con reintentos.
 set -euo pipefail
 
-PG_TAG="postgres:18.6"        # Igual que producción y compose.ci.yaml.
+PG_TAG="postgres:18.7"        # Igual que producción y compose.ci.yaml.
 REDIS_TAG="redis:7.4-alpine"
 REGISTRIES=(
   "mirror.gcr.io/library"            # Espejo de Google de Docker Hub.

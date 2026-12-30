@@ -21,7 +21,7 @@ español.
 - **TypeScript con `strict: false`**, pero `noUnusedLocals`,
   `noUnusedParameters` y `verbatimModuleSyntax` (tipos con `import type`).
 - **SWC compila sin revisar tipos**: los revisa `pnpm typecheck` (TS 7).
-- **TypeORM 0.3 + PostgreSQL 18.6**, sin `synchronize`; las migraciones corren
+- **TypeORM 0.3 + PostgreSQL 18.7**, sin `synchronize`; las migraciones corren
   al arrancar.
 - **pnpm 12**. oxlint (con tipos, `.oxlintrc.json`) marca como error las
   promesas sin `await`/`.catch` en `.ts`, `.js` y `.mjs`; corre en CI y en el
