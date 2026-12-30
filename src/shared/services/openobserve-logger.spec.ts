@@ -225,6 +225,27 @@ describe('OpenObserveLogger', () => {
     }
   });
 
+  it('sigue enviando después de un intervalo sin registros', async () => {
+    jest.useFakeTimers();
+    try {
+      const { logger, fetchFn } = createLogger({ flushIntervalMs: 1000 });
+
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      logger.ship({ level: 'log', message: 'a' });
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(3000);
+      logger.ship({ level: 'log', message: 'b' });
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('descarta registros por encima del tope de la cola', async () => {
     const { logger, fetchFn } = createLogger({
       maxQueueSize: 1,

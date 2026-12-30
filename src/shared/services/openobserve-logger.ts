@@ -96,6 +96,9 @@ export class OpenObserveLogger extends ConsoleLogger {
   /** Envía lo pendiente; los envíos no se traslapan ni acumulan promesas. */
   flush(): Promise<void> {
     if (this.activeFlush !== null) return this.activeFlush;
+    // Con la cola vacía, el bloque async terminaría antes de asignar
+    // `activeFlush`: quedaría ocupado para siempre y no se enviaría nada más.
+    if (!this.queue.length) return Promise.resolve();
     this.activeFlush = (async () => {
       try {
         while (this.queue.length) {
