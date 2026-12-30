@@ -70,6 +70,7 @@ import { CacheModule } from './shared/cache/cache.module.js';
 import { DeploymentUpdatesService } from './deployments/deployment-updates.service.js';
 import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { EvidenceImageAccessMiddleware } from './evidences/evidence-image-access.middleware.js';
+import { staticSiteOptions } from './shared/static-site/static-site.options.js';
 
 @Module({
   imports: [
@@ -101,9 +102,9 @@ import { EvidenceImageAccessMiddleware } from './evidences/evidence-image-access
         extra: dbPoolOptions(),
       }),
     }),
-    ServeStaticModule.forRoot({
-      rootPath: join(import.meta.dirname, '..', 'public'),
-    }),
+    ServeStaticModule.forRoot(
+      staticSiteOptions(join(import.meta.dirname, '..', 'public')),
+    ),
     CacheModule,
     CatalogLifecycleModule,
     AuthModule,
