@@ -31,6 +31,9 @@ HDS_SRC="${BACKUP_HDS_SRC:-hallazgos-api/data/hds/}"
 HDS_DEST="${BACKUP_HDS_DEST:-/mnt/c/Users/eduar/proyects/hallazgos/hallazgos-api/data/hds}"
 KEEP_DAILY_DAYS="${BACKUP_KEEP_DAILY_DAYS:-30}"
 PG_CONN="-h 127.0.0.1 -p 5324 -U postgres -w"
+CONNECT_ATTEMPTS=10
+CONNECT_RETRY_SECONDS=30
+FAIL_REASON=""
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
 
 log() {
@@ -67,17 +70,24 @@ remote() {
   ssh "${SSH_OPTS[@]}" "$VPS" "$@"
 }
 
-# Al iniciar sesión la red puede tardar: reintenta hasta ~5 minutos.
+# Al iniciar sesión la red puede tardar: reintenta hasta ~5 minutos. Registra
+# el error real de ssh (red, llave rechazada, etc.) y lo deja en FAIL_REASON
+# para el aviso.
 wait_for_vps() {
-  local attempt
-  for attempt in $(seq 1 10); do
-    if remote true 2>/dev/null; then
+  local attempt output reason
+  for ((attempt = 1; attempt <= CONNECT_ATTEMPTS; attempt++)); do
+    if output=$(remote true 2>&1); then
+      FAIL_REASON=""
       return 0
     fi
-    log "VPS no disponible (intento $attempt/10); reintento en 30 s"
-    sleep 30
+    # La causa va en la última línea; antes puede haber advertencias.
+    reason=$(printf '%s\n' "$output" | tr -d '\r' | sed '/^[[:space:]]*$/d' | tail -n 1)
+    FAIL_REASON="No se pudo conectar al VPS: ${reason:-ssh falló sin mensaje}"
+    log "$FAIL_REASON (intento $attempt/$CONNECT_ATTEMPTS)"
+    if ((attempt < CONNECT_ATTEMPTS)); then
+      sleep "$CONNECT_RETRY_SECONDS"
+    fi
   done
-  log "No se pudo conectar al VPS"
   return 1
 }
 
@@ -143,7 +153,7 @@ backup_hds() {
 }
 
 notify_failure() {
-  local message="Falló el respaldo de producción de Hallazgos. Revisa $1"
+  local message="Falló el respaldo de producción de Hallazgos. ${FAIL_REASON:+${FAIL_REASON%.}. }Revisa $1"
   msg.exe '*' "$message" 2>/dev/null || true
 }
 
@@ -162,7 +172,7 @@ main() {
     return 0
   fi
 
-  trap 'log "ERROR (línea $LINENO)"; echo "ERROR $(date "+%F %T") - ver $logfile" > "$DEST/ULTIMO_RESPALDO.txt"; notify_failure "$logfile"' ERR
+  trap 'log "ERROR (línea $LINENO)"; echo "ERROR $(date "+%F %T") - ${FAIL_REASON:+$FAIL_REASON - }ver $logfile" > "$DEST/ULTIMO_RESPALDO.txt"; notify_failure "$logfile"' ERR
 
   log "=== Inicio de respaldo ==="
   wait_for_vps

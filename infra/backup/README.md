@@ -29,7 +29,10 @@ usa el API en desarrollo), para tener una sola copia en la PC. rsync nunca
 borra: si en desarrollo se borra un archivo, el siguiente respaldo lo vuelve a
 bajar del servidor.
 
-Si una corrida falla aparece un aviso de Windows (`msg.exe`).
+Si una corrida falla aparece un aviso de Windows (`msg.exe`). Si no pudo entrar
+al VPS, el aviso y la bitácora traen el error real de ssh (por ejemplo,
+`Permission denied` = la llave de WSL, `respaldo-wsl`, no está en el
+`~/.ssh/authorized_keys` del VPS).
 
 ## Instalación
 
@@ -63,7 +66,7 @@ solo anota `Omitido: ...` en la bitácora. Para forzarlo:
 
 Pruebas (sin red):
 
-- Retención: `bash infra/backup/backup-prod.test.sh`.
+- Retención y conexión: `bash infra/backup/backup-prod.test.sh`.
 - Lanzador: `powershell -ExecutionPolicy Bypass -File infra\backup\run-backup.test.ps1`.
 
 ## Restaurar
