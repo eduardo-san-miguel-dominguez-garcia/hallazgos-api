@@ -63,35 +63,6 @@ jobs:
   database-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      redis:
-        # Imágenes oficiales de Docker desde el espejo público de AWS: Docker Hub
-        # empezó a rechazar los pulls anónimos del runner ("authentication
-        # required") y dejaba el deploy sin correr.
-        image: public.ecr.aws/docker/library/redis:7.4-alpine
-        ports:
-          - '6379:6379'
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      postgres:
-        # Keep aligned with production and compose.ci.yaml (same official image,
-        # pulled from the AWS public mirror of Docker Official Images).
-        image: public.ecr.aws/docker/library/postgres:18.6
-        env:
-          POSTGRES_USER: hallazgos_ci
-          POSTGRES_PASSWORD: hallazgos_ci_only
-          POSTGRES_DB: hallazgos_test
-          TZ: America/Mexico_City
-        ports:
-          - '5432:5432'
-        options: >-
-          --health-cmd "pg_isready -U hallazgos_ci -d hallazgos_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       NODE_ENV: test
       TZ: America/Mexico_City
@@ -115,6 +86,10 @@ jobs:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # PostgreSQL y Redis con varios registros de respaldo y reintentos
+      # (antes `services:`: un registro saturado tiraba el deploy).
+      - name: Levantar PostgreSQL y Redis
+        run: bash .github/scripts/start-ci-services.sh
       - name: Base de datos, compilación y worker real con SMTP controlado
         env:
           DB_PORT: '5432'
